@@ -28,10 +28,10 @@ CATEGORIES = {
     'repair': {'name': '🔧 Ремонт', 'sub': ['Сантехника', 'Электрика', 'Плитка', 'Малярка', 'Сборка мебели', 'Мелкий ремонт']},
     'tech': {'name': '💻 Техника', 'sub': ['Компьютеры', 'Телефоны', 'Бытовая техника', 'ТВ/Аудио', 'Настройка ПО']},
     'auto': {'name': '🚗 Авто', 'sub': ['Помощь с авто', 'Перевозки', 'Погрузка', 'Прикуривание', 'Совместные поездки']},
-    'home_services': {'name': '🏠 Бытовые', 'sub': ['Уборка', 'Выпечка', 'Поход в магазин', 'Шитьё']},
-    'consult': {'name': '📚 Консультации', 'sub': ['Юрист', 'Бухгалтер', 'Репетитор', 'Тренер', 'Помощь с детьми']},
+    'consult': {'name': '📚 Консультации', 'sub': ['Юрист', 'Бухгалтер', 'Риэлтор', 'Психолог']},
     'it': {'name': '💡 IT', 'sub': ['Сайты', 'Боты', 'Настройка ПК', 'Wi-Fi/сети']},
-    'pets': {'name': '🌿 Животные', 'sub': ['Выгул', 'Передержка', 'Груминг', 'Полив']},
+    'kids': {'name': '👶 Дети', 'sub': ['Няня', 'Тренер', 'Репетитор']},
+    'flora': {'name': '🌿 Растения/Животные', 'sub': ['Выгул', 'Передержка', 'Груминг', 'Полив', 'Уход за садом']},
     'other': {'name': '❓ Другое', 'sub': []}
 }
 STATUS_EMOJI = {'new': '🆕', 'accepted': '✅', 'in_progress': '⚙️', 'done': '✔️', 'cancelled': '❌', 'archived': '📦'}
@@ -40,10 +40,18 @@ captcha_answers = {}
 user_states = {}
 
 def safe_edit(call, text, markup=None):
-    try: bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=markup)
+    if not text or not text.strip():
+        text = '🏠 Меню'
+    try:
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=markup)
     except Exception as e:
-        if 'not modified' not in str(e): print('Edit err:', e)
-
+        err_msg = str(e)
+        if 'not modified' in err_msg:
+            pass
+        elif 'text must be non-empty' in err_msg:
+            print(f'Empty text error')
+        else:
+            print('Edit err:', e)
 def get_main_menu():
     m = types.InlineKeyboardMarkup(row_width=1)
     m.add(types.InlineKeyboardButton('🆘 Мне нужна помощь', callback_data='need_help'))
@@ -99,10 +107,13 @@ def process_captcha(call):
 @bot.callback_query_handler(func=lambda c: c.data == 'home')
 def process_home(call):
     user_states.pop(call.from_user.id, None)
-    bot.send_message(call.message.chat.id, '.', reply_markup=types.ReplyKeyboardRemove())
-    safe_edit(call, '🏠 Главная', get_main_menu())
+    # Убираем reply-клавиатуру
+    try:
+        bot.send_message(call.message.chat.id, '\u200b', reply_markup=types.ReplyKeyboardRemove())
+    except:
+        pass
+    safe_edit(call, '🏠 Главное меню', get_main_menu())
     bot.answer_callback_query(call.id)
-
 @bot.callback_query_handler(func=lambda c: c.data == 'info')
 def show_info(call):
     t = '🏘️ Сервис взаимопомощи соседей.\n\n1️⃣ Создайте заявку\n2️⃣ Мастера увидят её в группе\n3️⃣ Первый откликнувшийся получает ваш контакт\n4️⃣ Оцените работу после выполнения\n\n⚠️ Максимум 3 активные заявки.'
@@ -174,7 +185,8 @@ def pick_time(call):
         bot.answer_callback_query(call.id); return
     if call.data == 'time_urgent':
         user_states[uid].update({'timing': '⚡ Срочно', 'state': 'waiting_for_contact'})
-        ask_contact(call.message)
+        safe_edit(call, '⏰ Время: ⚡ Срочно')
+        ask_contact(call.message.chat.id, call.from_user.username)
     else:
         user_states[uid]['state'] = 'waiting_for_custom_time'
         safe_edit(call, '📅 Напишите дату и время (например: завтра в 18:00):')
@@ -185,47 +197,56 @@ def get_custom_time(message):
     if len(message.text) > 50:
         bot.send_message(message.chat.id, '⚠️ Слишком длинно.'); return
     user_states[message.from_user.id].update({'timing': '📅 ' + message.text, 'state': 'waiting_for_contact'})
-    ask_contact(message)
+    ask_contact(message.chat.id, message.from_user.username)
 
-def ask_contact(message):
-    m = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
-    m.add(types.KeyboardButton('📱 Поделиться контактом', request_contact=True))
-    m.add(types.KeyboardButton('◀️ Назад'))
-    bot.send_message(message.chat.id, '📱 Поделитесь контактом для связи с мастером:', reply_markup=m)
+def ask_contact(chat_id, username):
+    contact_text = '@' + username if username else 'не задан (мастер увидит ссылку на профиль)'
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('✅ Подтвердить контакт', callback_data='confirm_contact'))
+    m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='back_to_timing_from_contact'))
+    bot.send_message(chat_id, '👤 Ваш контакт для мастера: ' + contact_text, reply_markup=m)
 
-@bot.message_handler(func=lambda m: m.text == '◀️ Назад' and user_states.get(m.from_user.id, {}).get('state') == 'waiting_for_contact')
-def back_from_contact(message):
-    user_states[message.from_user.id]['state'] = 'waiting_for_timing'
+
+@bot.callback_query_handler(func=lambda c: c.data == 'confirm_contact')
+def confirm_contact(call):
+    uid = call.from_user.id
+    state = user_states.get(uid, {})
+    if state.get('state') != 'waiting_for_contact':
+        bot.answer_callback_query(call.id); return
+    username = call.from_user.username
+    if username:
+        contact = '@' + username
+    else:
+        contact = 'tg://user?id=' + str(uid)
+    active = sum(1 for r in db.get_requests_by_user(uid) if r['status'] in ['new', 'accepted', 'in_progress'])
+    if active >= 3:
+        m = types.InlineKeyboardMarkup(row_width=1)
+        m.add(types.InlineKeyboardButton('📋 Мои заявки', callback_data='my_requests_menu'))
+        m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+        bot.send_message(call.message.chat.id, '⚠️ У вас уже 3 активные заявки. Дождитесь выполнения или отмените одну из них.', reply_markup=m)
+        user_states.pop(uid, None)
+        bot.answer_callback_query(call.id); return
+    rid = db.save_request(uid, call.from_user.username or call.from_user.first_name,
+                          state['text'], state['category'], state['subcategory'], state.get('timing', 'Не указано'), contact)
+    cat_name = CATEGORIES.get(state['category'], {}).get('name', state['category'])
+    gm = '🆕 Заявка N' + str(rid) + '\n📂 ' + cat_name + ' (' + state['subcategory'] + ')\n⏰ ' + state.get('timing', 'Не указано') + '\n📝 ' + state['text']
+    m = types.InlineKeyboardMarkup()
+    m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
+    try: bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
+    except Exception as e: print('Group err:', e)
+    bot.send_message(call.message.chat.id, '✅ Заявка N' + str(rid) + ' передана мастерам!', reply_markup=get_main_menu())
+    user_states.pop(uid, None)
+    bot.answer_callback_query(call.id)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'back_to_timing_from_contact')
+def back_to_timing_from_contact(call):
+    user_states[call.from_user.id]['state'] = 'waiting_for_timing'
     m = types.InlineKeyboardMarkup(row_width=1)
     m.add(types.InlineKeyboardButton('⚡ Срочно', callback_data='time_urgent'))
     m.add(types.InlineKeyboardButton('📅 Укажу время', callback_data='time_custom'))
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='back_to_text'))
-    bot.send_message(message.chat.id, '⏰ Когда нужно выполнить?', reply_markup=types.ReplyKeyboardRemove())
-    bot.send_message(message.chat.id, 'Выберите время:', reply_markup=m)
-
-@bot.message_handler(content_types=['contact'])
-def get_contact(message):
-    uid = message.from_user.id
-    state = user_states.get(uid, {})
-    if state.get('state') != 'waiting_for_contact': return
-    contact = message.contact.phone_number if message.contact else None
-    active = sum(1 for r in db.get_requests_by_user(uid) if r['status'] in ['new', 'accepted', 'in_progress'])
-    if active >= 3:
-        bot.send_message(message.chat.id, '⚠️ У вас уже 3 активные заявки.', reply_markup=types.ReplyKeyboardRemove())
-        user_states.pop(uid, None); return
-    rid = db.save_request(uid, message.from_user.username or message.from_user.first_name,
-                          state['text'], state['category'], state['subcategory'], state.get('timing', 'Не указано'), contact)
-    cat_name = CATEGORIES.get(state['category'], {}).get('name', state['category'])
-    gm = '🆕 Заявка №' + str(rid) + '\n📂 ' + cat_name + ' (' + state['subcategory'] + ')\n⏰ ' + state.get('timing', 'Не указано') + '\n📝 ' + state['text']
-    m = types.InlineKeyboardMarkup()
-    m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
-    m.add(types.InlineKeyboardButton('⏭️ Пропустить', callback_data='skip_' + str(rid)))
-    try: bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
-    except Exception as e: print('Group err:', e)
-    bot.send_message(message.chat.id, '✅ Заявка №' + str(rid) + ' передана мастерам!', reply_markup=types.ReplyKeyboardRemove())
-    bot.send_message(message.chat.id, 'Что дальше?', reply_markup=get_main_menu())
-    user_states.pop(uid, None)
-
+    safe_edit(call, '⏰ Когда нужно выполнить?', m)
+    bot.answer_callback_query(call.id)
 @bot.callback_query_handler(func=lambda c: c.data == 'my_requests_menu')
 def my_req_menu(call):
     db.archive_old_requests()
@@ -261,7 +282,11 @@ def build_requests_view(uid, statuses):
             elif r['status'] == 'in_progress':
                 m.add(types.InlineKeyboardButton('✔️ Готово ' + str(r['id']), callback_data='confirm_done_' + str(r['id'])),
                       types.InlineKeyboardButton('❌ Отказаться ' + str(r['id']), callback_data='cancel_after_' + str(r['id'])))
-    if not lines: return '📭 Пусто', None
+    if not lines:
+        m = types.InlineKeyboardMarkup(row_width=1)
+        m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+        m.add(types.InlineKeyboardButton('📝 Создать заявку', callback_data='need_help'))
+        return '📭 Пусто', m
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='my_requests_menu'))
     m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
     return '\n'.join(lines), m
@@ -348,16 +373,25 @@ def accept_req(call):
     mun = call.from_user.username or call.from_user.first_name
     active = sum(1 for r in db.get_requests_by_master(mid) if r['status'] in ['accepted', 'in_progress'])
     if active >= 3:
-        bot.answer_callback_query(call.id, '⚠️ Лимит 3 активных заказа!'); return
+        bot.answer_callback_query(call.id, '⚠️ Лимит 3 активных заказа!')
+        m = types.InlineKeyboardMarkup(row_width=1)
+        m.add(types.InlineKeyboardButton('📋 Мои заявки', callback_data='my_requests_menu'))
+        m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+        bot.send_message(call.message.chat.id, 'У вас уже 3 активных заказа. Завершите один из них, чтобы принять новый.', reply_markup=m)
+        return
     req = db.get_request(rid)
     if not req or req['status'] != 'new':
         bot.answer_callback_query(call.id, 'Уже неактивна'); return
     db.update_request_status(rid, 'accepted', mid, mun)
-    try: bot.send_message(req['user_id'], '🔔 Вашу заявку №' + str(rid) + ' принял мастер @' + mun)
+    try:
+        m_nav = types.InlineKeyboardMarkup(row_width=1)
+        m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
+        m_nav.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+        bot.send_message(req['user_id'], '🔔 Вашу заявку №' + str(rid) + ' принял мастер @' + mun + '.\nВ ближайшее время он свяжется с Вами или напишите сами.', reply_markup=m_nav)
     except: pass
     cn = CATEGORIES.get(req['category'], {}).get('name', req['category'])
     msg = '🎉 Вы приняли заказ №' + str(rid) + '!\n📂 ' + cn + '\n📝 ' + req['text'] + '\n⏰ ' + str(req.get('timing', 'Не указано'))
-    msg += '\n📞 Контакт: +' + str(req.get('contact', 'не указан'))
+    msg += '\n👤 Контакт: ' + str(req.get('contact', 'не указан'))
     m = types.InlineKeyboardMarkup(row_width=1)
     m.add(types.InlineKeyboardButton('⚙️ В работу', callback_data='progress_' + str(rid)))
     m.add(types.InlineKeyboardButton('❌ Отказаться', callback_data='cancel_after_' + str(rid)))
@@ -372,7 +406,11 @@ def progress_req(call):
     rid = int(call.data.split('_')[1])
     db.update_request_status(rid, 'in_progress')
     req = db.get_request(rid)
-    try: bot.send_message(req['user_id'], '🔔 Мастер приступил к заявке №' + str(rid))
+    try:
+        m_nav = types.InlineKeyboardMarkup(row_width=1)
+        m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
+        m_nav.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+        bot.send_message(req['user_id'], '🔔 Мастер приступил к заявке №' + str(rid), reply_markup=m_nav)
     except: pass
     m = types.InlineKeyboardMarkup(row_width=1)
     m.add(types.InlineKeyboardButton('✔️ Готово', callback_data='confirm_done_' + str(rid)))
@@ -398,7 +436,8 @@ def do_done(call):
     m = types.InlineKeyboardMarkup(row_width=1)
     m.add(types.InlineKeyboardButton('⭐ Отлично (5)', callback_data='rate_5_' + str(rid)))
     m.add(types.InlineKeyboardButton('👎 Плохо (1)', callback_data='rate_1_' + str(rid)))
-    m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='home'))
+    m.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
+    m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
     try: bot.send_message(req['user_id'], '🎉 Заказ №' + str(rid) + ' выполнен! Оцените мастера:', reply_markup=m)
     except: pass
     safe_edit(call, '✔️ Заказ №' + str(rid) + ' завершён!', get_main_menu())
@@ -432,10 +471,13 @@ def get_cancel_comment(message):
     gm = '🔄 Заявка №' + str(rid) + ' снова доступна!\n📂 ' + cn + '\n📝 ' + req['text'] + '\n⚠️ Отказ от @' + mun + ': ' + message.text
     m = types.InlineKeyboardMarkup()
     m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
-    m.add(types.InlineKeyboardButton('⏭️ Пропустить', callback_data='skip_' + str(rid)))
     try: bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
     except: pass
-    try: bot.send_message(req['user_id'], '⚠️ Мастер отказался от заявки №' + str(rid) + '. Она снова в поиске.')
+    try:
+        m_nav = types.InlineKeyboardMarkup(row_width=1)
+        m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
+        m_nav.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+        bot.send_message(req['user_id'], '⚠️ Мастер отказался от заявки №' + str(rid) + '. Она снова в поиске.', reply_markup=m_nav)
     except: pass
     m = types.InlineKeyboardMarkup(row_width=2)
     m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
@@ -510,13 +552,10 @@ def save_edited_text(message):
     bot.send_message(message.chat.id, '✅ Текст обновлён!', reply_markup=m)
     user_states.pop(uid, None)
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith('skip_'))
-def skip_req(call):
-    mun = call.from_user.username or call.from_user.first_name
-    nt = call.message.text + '\n⏭️ Пропущено: @' + mun
-    try: bot.edit_message_text(nt, call.message.chat.id, call.message.message_id, reply_markup=call.message.reply_markup)
-    except: pass
-    bot.answer_callback_query(call.id, 'Пропущено')
+# skip_req отключён
+# @bot.callback_query_handler(func=lambda c: c.data.startswith('skip_'))
+# def skip_req(call):
+#     pass
 
 @bot.callback_query_handler(func=lambda c: True)
 def catch_all(call):
