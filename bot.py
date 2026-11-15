@@ -232,7 +232,9 @@ def confirm_contact(call):
     gm = '🆕 Заявка N' + str(rid) + '\n📂 ' + cat_name + ' (' + state['subcategory'] + ')\n⏰ ' + state.get('timing', 'Не указано') + '\n📝 ' + state['text']
     m = types.InlineKeyboardMarkup()
     m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
-    try: bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
+    try:
+        msg = bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
+        db.update_group_message_id(rid, msg.message_id)
     except Exception as e: print('Group err:', e)
     bot.send_message(call.message.chat.id, '✅ Заявка N' + str(rid) + ' передана мастерам!', reply_markup=get_main_menu())
     user_states.pop(uid, None)
@@ -497,8 +499,13 @@ def get_cancel_comment(message):
     gm = '🔄 Заявка №' + str(rid) + ' снова доступна!\n📂 ' + cn + '\n📝 ' + req['text'] + '\n⚠️ Отказ от @' + mun + ': ' + message.text
     m = types.InlineKeyboardMarkup()
     m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
-    try: bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
-    except: pass
+    if req.get('group_message_id'):
+        try:
+            bot.edit_message_text(gm, MASTERS_GROUP_ID, req['group_message_id'], reply_markup=m)
+        except: pass
+    else:
+        try: bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
+        except: pass
     try:
         m_nav = types.InlineKeyboardMarkup(row_width=1)
         m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
@@ -529,6 +536,13 @@ def get_cancel_comment_customer(message):
     rid = user_states[uid]['rid']
     req = db.get_request(rid)
     db.update_request_status(rid, 'cancelled', None, None)
+    # Редактируем сообщение в группе
+    if req.get('group_message_id'):
+        try:
+            cat_name = CATEGORIES.get(req['category'], {}).get('name', req['category'])
+            cancel_text = '❌ Заявка №' + str(rid) + ' ОТМЕНЕНА ЗАКАЗЧИКОМ\n📂 ' + cat_name + '\n📝 ' + req['text'] + '\n⚠️ Причина: ' + message.text
+            bot.edit_message_text(cancel_text, MASTERS_GROUP_ID, req['group_message_id'])
+        except Exception as e: print('Edit group msg err:', e)
     if req.get('master_id'):
         try: bot.send_message(req['master_id'], '⚠️ Заказчик отменил заявку №' + str(rid) + '. Причина: ' + message.text)
         except: pass
@@ -543,6 +557,13 @@ def do_cancel(call):
     rid = int(call.data.split('_')[2])
     req = db.get_request(rid)
     db.update_request_status(rid, 'cancelled', None, None)
+    # Редактируем сообщение в группе
+    if req.get('group_message_id'):
+        try:
+            cat_name = CATEGORIES.get(req['category'], {}).get('name', req['category'])
+            cancel_text = '❌ Заявка №' + str(rid) + ' ОТМЕНЕНА ЗАКАЗЧИКОМ\n📂 ' + cat_name + '\n📝 ' + req['text'] + '\n⚠️ Причина: ' + message.text
+            bot.edit_message_text(cancel_text, MASTERS_GROUP_ID, req['group_message_id'])
+        except Exception as e: print('Edit group msg err:', e)
     if req.get('master_id'):
         try: bot.send_message(req['master_id'], '⚠️ Заказчик отменил заявку №' + str(rid))
         except: pass

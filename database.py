@@ -20,7 +20,7 @@ def init_db():
                       category TEXT, subcategory TEXT, status TEXT DEFAULT 'new', master_id INTEGER,
                       master_username TEXT, timing TEXT, contact TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     else:
-        for col, typ in [('is_verified', 'INTEGER DEFAULT 0'), ('timing', 'TEXT'), ('contact', 'TEXT'), ('created_at', 'TIMESTAMP')]:
+        for col, typ in [('is_verified', 'INTEGER DEFAULT 0'), ('timing', 'TEXT'), ('contact', 'TEXT'), ('created_at', 'TIMESTAMP'), ('group_message_id', 'INTEGER')]:
             try: c.execute(f'ALTER TABLE requests ADD COLUMN {col} {typ}')
             except: pass
     conn.commit(); conn.close()
@@ -99,6 +99,14 @@ def _update_status(rid, status, mid=None, mun=None):
         conn.commit()
     finally: conn.close()
 
+def _update_group_message_id(rid, msg_id):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('UPDATE requests SET group_message_id=? WHERE id=?', (msg_id, rid))
+        conn.commit()
+    finally: conn.close()
+
 def _update_text(rid, text):
     conn = get_conn()
     try:
@@ -146,6 +154,7 @@ class Database:
     def get_requests_by_user(self, uid): return _get_reqs_by_user(uid)
     def get_requests_by_master(self, mid): return _get_reqs_by_master(mid)
     def update_request_status(self, rid, st, mid=None, mun=None): _update_status(rid, st, mid, mun)
+    def update_group_message_id(self, rid, msg_id): _update_group_message_id(rid, msg_id)
     def update_request_text(self, rid, text): _update_text(rid, text)
     def update_rating(self, mid, r): _update_rating(mid, r)
     def unsubscribe_master(self, uid): _unsub_master(uid)
