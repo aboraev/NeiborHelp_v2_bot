@@ -315,7 +315,7 @@ def unsub_master(call):
     db.unsubscribe_master(uid)
     
     # Уведомление в группу мастеров
-    mun = call.from_user.username or call.from_user.first_name
+    mun = '@' + call.from_user.username if call.from_user.username else call.from_user.first_name
     try:
         bot.send_message(MASTERS_GROUP_ID, f'🚫 Мастер @{mun} отписался от рассылки.')
     except:
@@ -411,7 +411,7 @@ def accept_req(call):
         m_nav = types.InlineKeyboardMarkup(row_width=1)
         m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
         m_nav.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
-        bot.send_message(req['user_id'], '🔔 Вашу заявку №' + str(rid) + ' принял мастер @' + mun + '.\nВ ближайшее время он свяжется с Вами или напишите сами.', reply_markup=m_nav)
+        bot.send_message(req['user_id'], '🔔 Вашу заявку №' + str(rid) + ' принял мастер ' + mun + '.\nВ ближайшее время он свяжется с Вами или напишите сами.', reply_markup=m_nav)
     except: pass
     cn = CATEGORIES.get(req['category'], {}).get('name', req['category'])
     msg = '🎉 Вы приняли заказ №' + str(rid) + '!\n📂 ' + cn + '\n📝 ' + req['text'] + '\n⏰ ' + str(req.get('timing', 'Не указано'))
@@ -421,7 +421,7 @@ def accept_req(call):
     m.add(types.InlineKeyboardButton('❌ Отказаться', callback_data='cancel_after_' + str(rid)))
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='home'))
     bot.send_message(mid, msg, reply_markup=m)
-    try: bot.edit_message_text('✅ Заказ №' + str(rid) + ' принят @' + mun, call.message.chat.id, call.message.message_id, reply_markup=None)
+    try: bot.edit_message_text('✅ Заказ №' + str(rid) + ' принят ' + mun, call.message.chat.id, call.message.message_id, reply_markup=None)
     except: pass
     bot.answer_callback_query(call.id, 'Заказ принят!')
 
