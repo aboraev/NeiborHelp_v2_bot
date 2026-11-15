@@ -544,7 +544,11 @@ def get_cancel_comment_customer(message):
             bot.edit_message_text(cancel_text, MASTERS_GROUP_ID, req['group_message_id'])
         except Exception as e: print('Edit group msg err:', e)
     if req.get('master_id'):
-        try: bot.send_message(req['master_id'], '⚠️ Заказчик отменил заявку №' + str(rid) + '. Причина: ' + message.text)
+        try:
+            m_master = types.InlineKeyboardMarkup(row_width=2)
+            m_master.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'),
+                        types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+            bot.send_message(req['master_id'], '⚠️ Заказчик отменил заявку №' + str(rid) + '. Причина: ' + message.text, reply_markup=m_master)
         except: pass
     m = types.InlineKeyboardMarkup(row_width=2)
     m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
