@@ -49,7 +49,7 @@ def safe_edit(call, text, markup=None):
         if 'not modified' in err_msg:
             pass
         elif 'text must be non-empty' in err_msg:
-            print(f'Empty text error')
+            print(f'Empty text error: text={repr(text)}')
         else:
             print('Edit err:', e)
 def get_main_menu():
@@ -305,7 +305,22 @@ def master_settings(call):
 
 @bot.callback_query_handler(func=lambda c: c.data == 'unsubscribe_master')
 def unsub_master(call):
-    db.unsubscribe_master(call.from_user.id)
+    uid = call.from_user.id
+    # Проверка на активные заказы
+    active_orders = sum(1 for r in db.get_requests_by_master(uid) if r['status'] in ['accepted', 'in_progress'])
+    if active_orders > 0:
+        bot.answer_callback_query(call.id, '⚠️ Нельзя отписаться, пока есть активные заказы!', show_alert=True)
+        return
+    
+    db.unsubscribe_master(uid)
+    
+    # Уведомление в группу мастеров
+    mun = call.from_user.username or call.from_user.first_name
+    try:
+        bot.send_message(MASTERS_GROUP_ID, f'🚫 Мастер @{mun} отписался от рассылки.')
+    except:
+        pass
+        
     safe_edit(call, '🚫 Вы отписаны от рассылок мастеров.', get_main_menu())
     bot.answer_callback_query(call.id)
 
@@ -362,6 +377,15 @@ def finish_cats(call):
         bot.send_message(call.message.chat.id, '⚠️ Выберите хотя бы одну категорию!')
         bot.answer_callback_query(call.id); return
     db.save_user(uid, call.from_user.username or call.from_user.first_name, 'master', sel)
+    
+    # Отправка приглашения в группу мастеров
+    invite_link = os.getenv('GROUP_INVITE_LINK', '')
+    if invite_link:
+        m_invite = types.InlineKeyboardMarkup(row_width=1)
+        m_invite.add(types.InlineKeyboardButton('➕ Вступить в группу мастеров', url=invite_link))
+        m_invite.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+        bot.send_message(uid, '🎉 Поздравляем с регистрацией!\n\nЧтобы получать уведомления о новых заказах, обязательно вступите в нашу группу:', reply_markup=m_invite)
+    
     safe_edit(call, '✅ Вы зарегистрированы как мастер!', get_main_menu())
     user_states.pop(uid, None)
     bot.answer_callback_query(call.id)
