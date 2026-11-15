@@ -409,6 +409,7 @@ def accept_req(call):
     db.update_request_status(rid, 'accepted', mid, mun)
     try:
         m_nav = types.InlineKeyboardMarkup(row_width=1)
+        m_nav.add(types.InlineKeyboardButton('📞 Связаться с мастером', url='tg://user?id=' + str(mid)))
         m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
         m_nav.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
         bot.send_message(req['user_id'], '🔔 Вашу заявку №' + str(rid) + ' принял мастер ' + mun + '.\nВ ближайшее время он свяжется с Вами или напишите сами.', reply_markup=m_nav)
@@ -417,6 +418,7 @@ def accept_req(call):
     msg = '🎉 Вы приняли заказ №' + str(rid) + '!\n📂 ' + cn + '\n📝 ' + req['text'] + '\n⏰ ' + str(req.get('timing', 'Не указано'))
     msg += '\n👤 Контакт: ' + str(req.get('contact', 'не указан'))
     m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('📞 Связаться с заказчиком', url='tg://user?id=' + str(req['user_id'])))
     m.add(types.InlineKeyboardButton('⚙️ В работу', callback_data='progress_' + str(rid)))
     m.add(types.InlineKeyboardButton('❌ Отказаться', callback_data='cancel_after_' + str(rid)))
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='home'))
