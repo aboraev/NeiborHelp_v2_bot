@@ -608,15 +608,11 @@ def save_edited_text(message):
             import json
             cat_name = CATEGORIES.get(req['category'], {}).get('name', req['category'])
             
-            # Формируем новый текст с историей редакций
+            # Формируем новый текст с ИСХОДНЫМ текстом + историей редакций
             new_text = '🆕 Заявка N' + str(rid) + '\n📂 ' + cat_name + ' (' + req['subcategory'] + ')\n⏰ ' + req.get('timing', 'Не указано') + '\n📝 ' + req['text']
             
-            # Добавляем историю редакций
-            history = req.get('edit_history', '[]')
-            if history and history != '[]':
-                hist_list = json.loads(history)
-                for edit in hist_list:
-                    new_text += '\n\n✏️ Редакция (' + edit['timestamp'] + '):\n' + edit['text']
+            # Добавляем историю редакций (включая текущую)
+            new_text += '\n\n✏️ Редакция (' + timestamp + '):\n' + message.text
             
             # Формируем кнопки
             m = types.InlineKeyboardMarkup()
