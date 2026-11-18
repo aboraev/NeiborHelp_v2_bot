@@ -593,10 +593,48 @@ def save_edited_text(message):
     if len(message.text) > 300:
         bot.send_message(message.chat.id, '⚠️ Длинно.'); return
     req = db.get_request(rid)
+    
+    # Сохраняем историю редакций
+    from datetime import datetime
+    timestamp = datetime.now().strftime('%d.%m.%Y %H:%M')
+    db.add_edit_history(rid, message.text, timestamp)
+    
+    # Обновляем текст заявки
     db.update_request_text(rid, message.text)
+    
+    # Редактируем сообщение в группе (если есть group_message_id)
+    if req.get('group_message_id'):
+        try:
+            import json
+            cat_name = CATEGORIES.get(req['category'], {}).get('name', req['category'])
+            
+            # Формируем новый текст с историей редакций
+            new_text = '🆕 Заявка N' + str(rid) + '\n📂 ' + cat_name + ' (' + req['subcategory'] + ')\n⏰ ' + req.get('timing', 'Не указано') + '\n📝 ' + req['text']
+            
+            # Добавляем историю редакций
+            history = req.get('edit_history', '[]')
+            if history and history != '[]':
+                hist_list = json.loads(history)
+                for edit in hist_list:
+                    new_text += '\n\n✏️ Редакция (' + edit['timestamp'] + '):\n' + edit['text']
+            
+            # Формируем кнопки
+            m = types.InlineKeyboardMarkup()
+            if req['status'] == 'new':
+                m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
+            
+            bot.edit_message_text(new_text, MASTERS_GROUP_ID, req['group_message_id'], reply_markup=m)
+        except Exception as e: print('Edit group msg err:', e)
+    
+    # Уведомляем мастера (если он уже принял заявку)
     if req.get('master_id'):
-        try: bot.send_message(req['master_id'], '⚠️ Заказчик изменил заявку №' + str(rid) + ':\n' + message.text)
+        try:
+            m_nav = types.InlineKeyboardMarkup(row_width=2)
+            m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'),
+                     types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
+            bot.send_message(req['master_id'], '⚠️ Заказчик изменил заявку №' + str(rid) + ':\n' + message.text, reply_markup=m_nav)
         except: pass
+    
     m = types.InlineKeyboardMarkup(row_width=2)
     m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='my_req_active'))

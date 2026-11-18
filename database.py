@@ -20,7 +20,7 @@ def init_db():
                       category TEXT, subcategory TEXT, status TEXT DEFAULT 'new', master_id INTEGER,
                       master_username TEXT, timing TEXT, contact TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     else:
-        for col, typ in [('is_verified', 'INTEGER DEFAULT 0'), ('timing', 'TEXT'), ('contact', 'TEXT'), ('created_at', 'TIMESTAMP'), ('group_message_id', 'INTEGER')]:
+        for col, typ in [('is_verified', 'INTEGER DEFAULT 0'), ('timing', 'TEXT'), ('contact', 'TEXT'), ('created_at', 'TIMESTAMP'), ('group_message_id', 'INTEGER'), ('edit_history', 'TEXT DEFAULT "[]"')]:
             try: c.execute(f'ALTER TABLE requests ADD COLUMN {col} {typ}')
             except: pass
     conn.commit(); conn.close()
@@ -115,6 +115,20 @@ def _update_text(rid, text):
         conn.commit()
     finally: conn.close()
 
+def _add_edit_history(rid, text, timestamp):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT edit_history FROM requests WHERE id=?', (rid,))
+        res = c.fetchone()
+        history = res[0] if res and res[0] else '[]'
+        import json
+        hist_list = json.loads(history)
+        hist_list.append({'text': text, 'timestamp': timestamp})
+        c.execute('UPDATE requests SET edit_history=? WHERE id=?', (json.dumps(hist_list, ensure_ascii=False), rid))
+        conn.commit()
+    finally: conn.close()
+
 def _update_rating(mid, rating):
     conn = get_conn()
     try:
@@ -155,6 +169,7 @@ class Database:
     def get_requests_by_master(self, mid): return _get_reqs_by_master(mid)
     def update_request_status(self, rid, st, mid=None, mun=None): _update_status(rid, st, mid, mun)
     def update_group_message_id(self, rid, msg_id): _update_group_message_id(rid, msg_id)
+    def add_edit_history(self, rid, text, timestamp): _add_edit_history(rid, text, timestamp)
     def update_request_text(self, rid, text): _update_text(rid, text)
     def update_rating(self, mid, r): _update_rating(mid, r)
     def unsubscribe_master(self, uid): _unsub_master(uid)
