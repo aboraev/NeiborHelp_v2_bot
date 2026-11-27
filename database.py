@@ -20,7 +20,7 @@ def init_db():
                       category TEXT, subcategory TEXT, status TEXT DEFAULT 'new', master_id INTEGER,
                       master_username TEXT, timing TEXT, contact TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     else:
-        for col, typ in [('is_verified', 'INTEGER DEFAULT 0'), ('timing', 'TEXT'), ('contact', 'TEXT'), ('created_at', 'TIMESTAMP'), ('group_message_id', 'INTEGER'), ('edit_history', 'TEXT DEFAULT "[]"')]:
+        for col, typ in [('is_verified', 'INTEGER DEFAULT 0'), ('timing', 'TEXT'), ('contact', 'TEXT'), ('created_at', 'TIMESTAMP'), ('group_message_id', 'INTEGER'), ('edit_history', 'TEXT DEFAULT "[]"'), ('is_banned', 'INTEGER DEFAULT 0')]:
             try: c.execute(f'ALTER TABLE requests ADD COLUMN {col} {typ}')
             except: pass
     conn.commit(); conn.close()
@@ -158,8 +158,89 @@ def _archive_old():
         conn.commit()
     finally: conn.close()
 
+def _get_stats():
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        stats = {}
+        c.execute('SELECT COUNT(*) FROM users'); stats['total_users'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM users WHERE role='master'"); stats['masters'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM users WHERE role='customer'"); stats['customers'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM users WHERE is_banned=1"); stats['banned'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM requests WHERE status='new'"); stats['req_new'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM requests WHERE status='accepted'"); stats['req_accepted'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM requests WHERE status='in_progress'"); stats['req_in_progress'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM requests WHERE status='done'"); stats['req_done'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM requests WHERE status='cancelled'"); stats['req_cancelled'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM requests"); stats['req_total'] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM requests WHERE DATE(created_at)=DATE('now')"); stats['req_today'] = c.fetchone()[0]
+        return stats
+    finally: conn.close()
+
+def _get_user_by_username(username):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT * FROM users WHERE username=?', (username,))
+        res = c.fetchone()
+        return dict(res) if res else None
+    finally: conn.close()
+
+def _ban_user(uid):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('UPDATE users SET is_banned=1 WHERE user_id=?', (uid,))
+        conn.commit()
+    finally: conn.close()
+
+def _unban_user(uid):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('UPDATE users SET is_banned=0 WHERE user_id=?', (uid,))
+        conn.commit()
+    finally: conn.close()
+
+def _change_role(uid, role):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('UPDATE users SET role=? WHERE user_id=?', (role, uid))
+        conn.commit()
+    finally: conn.close()
+
+def _get_requests_filtered(status=None, limit=20):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        if status:
+            c.execute('SELECT * FROM requests WHERE status=? ORDER BY id DESC LIMIT ?', (status, limit))
+        else:
+            c.execute('SELECT * FROM requests ORDER BY id DESC LIMIT ?', (limit,))
+        return [dict(r) for r in c.fetchall()]
+    finally: conn.close()
+
+def _get_user_ids_by_role(role=None):
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        if role:
+            c.execute('SELECT user_id FROM users WHERE role=? AND is_banned=0', (role,))
+        else:
+            c.execute('SELECT user_id FROM users WHERE is_banned=0')
+        return [r[0] for r in c.fetchall()]
+    finally: conn.close()
+
 class Database:
     def __init__(self): init_db()
+    def get_stats(self): return _get_stats()
+    def get_user_by_username(self, username): return _get_user_by_username(username)
+    def ban_user(self, uid): _ban_user(uid)
+    def unban_user(self, uid): _unban_user(uid)
+    def change_role(self, uid, role): _change_role(uid, role)
+    def get_requests_filtered(self, status=None, limit=20): return _get_requests_filtered(status, limit)
+    def get_user_ids_by_role(self, role=None): return _get_user_ids_by_role(role)
     def get_user(self, uid): return _get_user(uid)
     def save_user(self, uid, un, role, cats): _save_user(uid, un, role, cats)
     def verify_user(self, uid): _verify_user(uid)

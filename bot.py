@@ -140,7 +140,10 @@ def pick_cat(call):
     subs = CATEGORIES[cat]['sub']
     if not subs:
         user_states[uid] = {'state': 'waiting_for_text', 'category': cat, 'subcategory': 'Другое'}
-        safe_edit(call, '📝 Опишите задачу (до 300 символов):\nКатегория: ' + CATEGORIES[cat]['name'])
+        m = types.InlineKeyboardMarkup(row_width=2)
+        m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='cancel_and_need_help'),
+              types.InlineKeyboardButton('🏠 Главное', callback_data='cancel_and_home'))
+        safe_edit(call, '📝 Опишите задачу (до 300 символов):\nКатегория: ' + CATEGORIES[cat]['name'], m)
     else:
         user_states[uid] = {'state': 'waiting_for_subcategory', 'category': cat}
         m = types.InlineKeyboardMarkup(row_width=1)
@@ -156,7 +159,10 @@ def pick_sub(call):
         bot.answer_callback_query(call.id); return
     parts = call.data.split('_', 2)
     user_states[uid] = {'state': 'waiting_for_text', 'category': parts[1], 'subcategory': parts[2]}
-    safe_edit(call, '📝 Опишите задачу (до 300 символов):\n' + CATEGORIES[parts[1]]['name'] + ' - ' + parts[2])
+    m = types.InlineKeyboardMarkup(row_width=2)
+    m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='cancel_and_need_help'),
+          types.InlineKeyboardButton('🏠 Главное', callback_data='cancel_and_home'))
+    safe_edit(call, '📝 Опишите задачу (до 300 символов):\n' + CATEGORIES[parts[1]]['name'] + ' - ' + parts[2], m)
     bot.answer_callback_query(call.id)
 
 @bot.message_handler(func=lambda m: user_states.get(m.from_user.id, {}).get('state') == 'waiting_for_text')
@@ -174,8 +180,11 @@ def get_text(message):
 
 @bot.callback_query_handler(func=lambda c: c.data == 'back_to_text')
 def back_to_text(call):
-    user_states[call.from_user.id]['state'] = 'waiting_for_text'
-    bot.send_message(call.message.chat.id, '✏️ Напишите новый текст задачи:')
+    user_states[call.from_user.id] = {'state': 'waiting_for_text'}
+    m = types.InlineKeyboardMarkup(row_width=2)
+    m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='cancel_and_home'),
+          types.InlineKeyboardButton('🏠 Главное', callback_data='cancel_and_home'))
+    bot.send_message(call.message.chat.id, '✏️ Напишите текст задачи:', reply_markup=m)
     bot.answer_callback_query(call.id)
 
 @bot.callback_query_handler(func=lambda c: c.data in ['time_urgent', 'time_custom'])
@@ -189,7 +198,10 @@ def pick_time(call):
         ask_contact(call.message.chat.id, call.from_user.username)
     else:
         user_states[uid]['state'] = 'waiting_for_custom_time'
-        safe_edit(call, '📅 Напишите дату и время (например: завтра в 18:00):')
+        m = types.InlineKeyboardMarkup(row_width=2)
+        m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='cancel_and_home'),
+              types.InlineKeyboardButton('🏠 Главное', callback_data='cancel_and_home'))
+        safe_edit(call, '📅 Напишите дату и время (например: завтра в 18:00):', m)
     bot.answer_callback_query(call.id)
 
 @bot.message_handler(func=lambda m: user_states.get(m.from_user.id, {}).get('state') == 'waiting_for_custom_time')
@@ -637,6 +649,326 @@ def save_edited_text(message):
     bot.send_message(message.chat.id, '✅ Текст обновлён!', reply_markup=m)
     user_states.pop(uid, None)
 
+# ==================== АДМИНКА ====================
+def admin_only(func):
+    def wrapper(call_or_message):
+        uid = call_or_message.from_user.id
+        if uid != ADMIN_ID:
+            if hasattr(call_or_message, 'data'):
+                bot.answer_callback_query(call_or_message.id, '⛔ Нет доступа')
+            else:
+                bot.send_message(call_or_message.chat.id, '⛔ Нет доступа')
+            return
+        return func(call_or_message)
+    return wrapper
+
+@bot.message_handler(commands=['admin'])
+@admin_only
+def cmd_admin(message):
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('📊 Статистика', callback_data='admin_stats'))
+    m.add(types.InlineKeyboardButton('👥 Пользователи', callback_data='admin_users'))
+    m.add(types.InlineKeyboardButton('📋 Заявки', callback_data='admin_requests'))
+    m.add(types.InlineKeyboardButton('📢 Рассылки', callback_data='admin_broadcast'))
+    bot.send_message(message.chat.id, '🔐 Панель администратора', reply_markup=m)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_home')
+@admin_only
+def admin_home(call):
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('📊 Статистика', callback_data='admin_stats'))
+    m.add(types.InlineKeyboardButton('👥 Пользователи', callback_data='admin_users'))
+    m.add(types.InlineKeyboardButton('📋 Заявки', callback_data='admin_requests'))
+    m.add(types.InlineKeyboardButton('📢 Рассылки', callback_data='admin_broadcast'))
+    safe_edit(call, '🔐 Панель администратора', m)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_stats')
+@admin_only
+def admin_stats(call):
+    s = db.get_stats()
+    text = '📊 *Статистика системы*\n\n'
+    text += '👥 *Пользователи:*\n'
+    text += '  Всего: ' + str(s['total_users']) + '\n'
+    text += '  Мастера: ' + str(s['masters']) + '\n'
+    text += '  Заказчики: ' + str(s['customers']) + '\n'
+    text += '  Забанено: ' + str(s['banned']) + '\n\n'
+    text += '📋 *Заявки:*\n'
+    text += '  Всего: ' + str(s['req_total']) + '\n'
+    text += '  Сегодня: ' + str(s['req_today']) + '\n'
+    text += '  Новые: ' + str(s['req_new']) + '\n'
+    text += '  Приняты: ' + str(s['req_accepted']) + '\n'
+    text += '  В работе: ' + str(s['req_in_progress']) + '\n'
+    text += '  Выполнены: ' + str(s['req_done']) + '\n'
+    text += '  Отменены: ' + str(s['req_cancelled'])
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('◀️ Назад в админку', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    bot.answer_callback_query(call.id)
+    try:
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=m, parse_mode='Markdown')
+    except:
+        bot.edit_message_text(text.replace('*', '').replace('_', ''), call.message.chat.id, call.message.message_id, reply_markup=m)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_users')
+@admin_only
+def admin_users(call):
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('🔍 Поиск по ID', callback_data='admin_find_id'))
+    m.add(types.InlineKeyboardButton('🔍 Поиск по @username', callback_data='admin_find_un'))
+    m.add(types.InlineKeyboardButton('🚫 Список забаненных', callback_data='admin_banned_list'))
+    m.add(types.InlineKeyboardButton('◀️ Назад в админку', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    safe_edit(call, '👥 Управление пользователями\n\nЧто нужно сделать?', m)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_find_id')
+@admin_only
+def admin_find_id(call):
+    user_states[call.from_user.id] = {'state': 'admin_waiting_id'}
+    m = types.InlineKeyboardMarkup()
+    m.add(types.InlineKeyboardButton('◀️ Отмена', callback_data='admin_users'))
+    safe_edit(call, 'Введите ID пользователя (число):', m)
+
+@bot.message_handler(func=lambda m: user_states.get(m.from_user.id, {}).get('state') == 'admin_waiting_id')
+@admin_only
+def admin_process_id(message):
+    try:
+        uid = int(message.text.strip())
+    except:
+        bot.send_message(message.chat.id, '⚠️ ID должен быть числом. Попробуйте ещё раз или /admin для выхода.')
+        return
+    user = db.get_user(uid)
+    if not user:
+        m = types.InlineKeyboardMarkup(row_width=1)
+        m.add(types.InlineKeyboardButton('🔐 В админку', callback_data='admin_home'))
+        m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+        bot.send_message(message.chat.id, '❌ Пользователь не найден.', reply_markup=m)
+        user_states.pop(message.from_user.id, None)
+        return
+    user_states[message.from_user.id] = {'state': 'admin_view_user', 'uid': uid}
+    show_user_card(message.chat.id, user)
+
+def show_user_card(chat_id, user):
+    role_emoji = {'master': '🛠', 'customer': '🆘', 'admin': '👑'}.get(user.get('role'), '❓')
+    ban_emoji = '🚫 ЗАБАНЕН' if user.get('is_banned') else '✅ активен'
+    cats = user.get('categories', [])
+    cats_text = ', '.join([CATEGORIES.get(c, {}).get('name', c) for c in cats]) if cats else '—'
+    text = '👤 *Карточка пользователя*\n\n'
+    text += 'ID: `' + str(user['user_id']) + '`\n'
+    text += 'Имя: ' + str(user.get('username', '—')) + '\n'
+    text += 'Роль: ' + role_emoji + ' ' + str(user.get('role', '—')) + '\n'
+    text += 'Статус: ' + ban_emoji + '\n'
+    text += 'Категории: ' + cats_text + '\n'
+    text += 'Верифицирован: ' + ('✅' if user.get('is_verified') else '❌')
+    m = types.InlineKeyboardMarkup(row_width=2)
+    if user.get('is_banned'):
+        m.add(types.InlineKeyboardButton('✅ Разбанить', callback_data='admin_unban_' + str(user['user_id'])))
+    else:
+        m.add(types.InlineKeyboardButton('🚫 Забанить', callback_data='admin_ban_' + str(user['user_id'])))
+    if user.get('role') == 'master':
+        m.add(types.InlineKeyboardButton('🔄 → Заказчик', callback_data='admin_role_customer_' + str(user['user_id'])))
+    elif user.get('role') == 'customer':
+        m.add(types.InlineKeyboardButton('🔄 → Мастер', callback_data='admin_role_master_' + str(user['user_id'])))
+    m.add(types.InlineKeyboardButton('◀️ К пользователям', callback_data='admin_users'))
+    m.add(types.InlineKeyboardButton('🏠 Админка', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    try:
+        bot.send_message(chat_id, text, reply_markup=m, parse_mode='Markdown')
+    except:
+        bot.send_message(chat_id, text.replace('*', '').replace('`', ''), reply_markup=m)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith('admin_ban_'))
+@admin_only
+def admin_ban(call):
+    uid = int(call.data.split('_')[2])
+    db.ban_user(uid)
+    bot.answer_callback_query(call.id, '🚫 Пользователь забанен')
+    user = db.get_user(uid)
+    if user: show_user_card(call.message.chat.id, user)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith('admin_unban_'))
+@admin_only
+def admin_unban(call):
+    uid = int(call.data.split('_')[2])
+    db.unban_user(uid)
+    bot.answer_callback_query(call.id, '✅ Пользователь разбанен')
+    user = db.get_user(uid)
+    if user: show_user_card(call.message.chat.id, user)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith('admin_role_'))
+@admin_only
+def admin_change_role(call):
+    parts = call.data.split('_')
+    new_role = parts[2]
+    uid = int(parts[3])
+    db.change_role(uid, new_role)
+    bot.answer_callback_query(call.id, '✅ Роль изменена на ' + new_role)
+    user = db.get_user(uid)
+    if user: show_user_card(call.message.chat.id, user)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_find_un')
+@admin_only
+def admin_find_un(call):
+    user_states[call.from_user.id] = {'state': 'admin_waiting_un'}
+    m = types.InlineKeyboardMarkup()
+    m.add(types.InlineKeyboardButton('◀️ Отмена', callback_data='admin_users'))
+    safe_edit(call, 'Введите @username (без @):', m)
+
+@bot.message_handler(func=lambda m: user_states.get(m.from_user.id, {}).get('state') == 'admin_waiting_un')
+@admin_only
+def admin_process_un(message):
+    un = message.text.strip().lstrip('@')
+    user = db.get_user_by_username(un)
+    if not user:
+        m = types.InlineKeyboardMarkup(row_width=1)
+        m.add(types.InlineKeyboardButton('🔐 В админку', callback_data='admin_home'))
+        m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+        bot.send_message(message.chat.id, '❌ Пользователь не найден.', reply_markup=m)
+        user_states.pop(message.from_user.id, None)
+        return
+    user_states[message.from_user.id] = {'state': 'admin_view_user', 'uid': user['user_id']}
+    show_user_card(message.chat.id, user)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_banned_list')
+@admin_only
+def admin_banned_list(call):
+    rows = db.get_banned_users()
+    if not rows:
+        text = '📭 Забаненных пользователей нет.'
+    else:
+        text = '🚫 *Забаненные пользователи:*\n\n'
+        for r in rows:
+            text += '`' + str(r[0]) + '` — ' + str(r[1] or '—') + '\n'
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('◀️ К пользователям', callback_data='admin_users'))
+    m.add(types.InlineKeyboardButton('🏠 Админка', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    try:
+        safe_edit(call, text, m)
+    except:
+        safe_edit(call, text.replace('*', '').replace('`', ''), m)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_requests')
+@admin_only
+def admin_requests(call):
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('🆕 Новые', callback_data='admin_req_new'))
+    m.add(types.InlineKeyboardButton('✅ Принятые', callback_data='admin_req_accepted'))
+    m.add(types.InlineKeyboardButton('⚙️ В работе', callback_data='admin_req_in_progress'))
+    m.add(types.InlineKeyboardButton('✔️ Выполненные', callback_data='admin_req_done'))
+    m.add(types.InlineKeyboardButton('❌ Отменённые', callback_data='admin_req_cancelled'))
+    m.add(types.InlineKeyboardButton('📋 Все', callback_data='admin_req_all'))
+    m.add(types.InlineKeyboardButton('◀️ Назад в админку', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    safe_edit(call, '📋 Фильтр заявок:', m)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith('admin_req_'))
+@admin_only
+def admin_req_list(call):
+    status_map = {
+        'new': '🆕 Новые', 'accepted': '✅ Принятые', 'in_progress': '⚙️ В работе',
+        'done': '✔️ Выполненные', 'cancelled': '❌ Отменённые', 'all': None
+    }
+    key = call.data.split('_', 2)[2]
+    if key == 'all':
+        status = '📋 Все'
+        status_val = None
+    else:
+        status = status_map.get(key, '❓')
+        status_val = key
+    reqs = db.get_requests_filtered(status_val, limit=10)
+    if not reqs:
+        text = '📭 Заявок нет.'
+    else:
+        text = status + ' заявки (последние 10):\n\n'
+        for r in reqs:
+            emoji = STATUS_EMOJI.get(r['status'], '❓')
+            text += emoji + ' №' + str(r['id']) + ' | ' + str(r.get('username', '?')) + ' | ' + str(r.get('category', '?')) + '\n'
+            text += '   ' + str(r.get('text', '')[:50]) + '...\n'
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('◀️ К фильтрам', callback_data='admin_requests'))
+    m.add(types.InlineKeyboardButton('🏠 Админка', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    safe_edit(call, text, m)
+
+@bot.callback_query_handler(func=lambda c: c.data == 'admin_broadcast')
+@admin_only
+def admin_broadcast(call):
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('👥 Всем пользователям', callback_data='admin_bc_all'))
+    m.add(types.InlineKeyboardButton('🛠 Только мастерам', callback_data='admin_bc_masters'))
+    m.add(types.InlineKeyboardButton('🆘 Только заказчикам', callback_data='admin_bc_customers'))
+    m.add(types.InlineKeyboardButton('◀️ Назад в админку', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    safe_edit(call, '📢 Кому отправить рассылку?', m)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith('admin_bc_'))
+@admin_only
+def admin_bc_start(call):
+    target = call.data.split('_')[2]
+    user_states[call.from_user.id] = {'state': 'admin_waiting_bc', 'target': target}
+    m = types.InlineKeyboardMarkup()
+    m.add(types.InlineKeyboardButton('◀️ Отмена', callback_data='admin_broadcast'))
+    safe_edit(call, 'Напишите текст рассылки:', m)
+
+@bot.message_handler(func=lambda m: user_states.get(m.from_user.id, {}).get('state') == 'admin_waiting_bc')
+@admin_only
+def admin_bc_send(message):
+    uid = message.from_user.id
+    target = user_states[uid]['target']
+    text = message.text
+    role_map = {'all': None, 'masters': 'master', 'customers': 'customer'}
+    role = role_map.get(target)
+    ids = db.get_user_ids_by_role(role)
+    sent = 0
+    failed = 0
+    status_msg = bot.send_message(uid, '📤 Рассылка запущена... 0/' + str(len(ids)))
+    for user_id in ids:
+        try:
+            bot.send_message(user_id, '📢 *Сообщение от администрации:*\n\n' + text, parse_mode='Markdown')
+            sent += 1
+        except:
+            try:
+                bot.send_message(user_id, '📢 Сообщение от администрации:\n\n' + text)
+                sent += 1
+            except:
+                failed += 1
+        if (sent + failed) % 10 == 0:
+            try: bot.edit_message_text('📤 Рассылка... ' + str(sent + failed) + '/' + str(len(ids)), uid, status_msg.message_id)
+            except: pass
+    user_states.pop(uid, None)
+    m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('🏠 Админка', callback_data='admin_home'))
+    m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+    bot.edit_message_text('✅ Рассылка завершена!\n📨 Отправлено: ' + str(sent) + '\n❌ Ошибок: ' + str(failed), uid, status_msg.message_id, reply_markup=m)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith('cancel_and_'))
+def cancel_and_redirect(call):
+    uid = call.from_user.id
+    # Очищаем состояние ожидания текста, чтобы бот не пытался его сохранить
+    user_states.pop(uid, None)
+    bot.answer_callback_query(call.id, 'Отменено')
+    
+    target = call.data.replace('cancel_and_', '')
+    
+    # Маршрутизация в нужное меню
+    if target == 'home':
+        safe_edit(call, '🏠 Главное меню', get_main_menu())
+    elif target == 'admin_home':
+        admin_home(call)
+    elif target == 'my_req_active':
+        call.data = 'my_req_active'
+        show_req_list(call)
+    elif target.startswith('progress_'):
+        call.data = target
+        progress_req(call)
+    elif target == 'admin_users':
+        admin_users(call)
+    elif target == 'admin_broadcast':
+        admin_broadcast(call)
+    else:
+        safe_edit(call, '🏠 Главное меню', get_main_menu())
+
 # skip_req отключён
 # @bot.callback_query_handler(func=lambda c: c.data.startswith('skip_'))
 # def skip_req(call):
@@ -647,4 +979,25 @@ def catch_all(call):
     bot.answer_callback_query(call.id, '⚠️ Кнопка неактивна')
 
 print('🚀 Бот запущен!')
+
+# ==================== ГЛОБАЛЬНЫЙ БЛОКИРОВЩИК ТЕКСТА ====================
+ALLOWED_TEXT_STATES = [
+    'waiting_for_text', 'editing_text', 'waiting_for_custom_time',
+    'waiting_for_contact', 'waiting_for_comment', 'waiting_for_cancel_comment',
+    'admin_waiting_id', 'admin_waiting_un', 'admin_waiting_bc'
+]
+
+@bot.message_handler(content_types=['text'])
+def handle_unsolicited_text(message):
+    if message.text.startswith('/'):
+        return
+    
+    uid = message.from_user.id
+    state = user_states.get(uid, {}).get('state')
+    
+    if state not in ALLOWED_TEXT_STATES:
+        m = types.InlineKeyboardMarkup(row_width=1)
+        m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
+        bot.send_message(message.chat.id, '⚠️ Пожалуйста, используйте кнопки меню.\nДля создания заявки нажмите «🆘 Мне нужна помощь».', reply_markup=m)
+
 bot.infinity_polling()
