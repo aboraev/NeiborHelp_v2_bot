@@ -1,29 +1,79 @@
-import sqlite3, json, os
-DB_NAME = os.path.expanduser('~/neighbors_bot.db')
+import json
+import os
+import sqlite3
+
+DB_NAME = os.path.expanduser(os.getenv("NEIGHBORS_BOT_DB", "~/neighbors_bot.db"))
+
 
 def get_conn():
-    conn = sqlite3.connect(DB_NAME, check_same_thread=False)
+    conn = sqlite3.connect(DB_NAME, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
+
+def _ensure_columns(cursor, table, columns):
+    """Add missing columns without dropping or rewriting existing user data."""
+    cursor.execute(f"PRAGMA table_info({table})")
+    existing = {row["name"] for row in cursor.fetchall()}
+    for name, declaration in columns.items():
+        if name not in existing:
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+
+
 def init_db():
+    """Create the current schema and safely migrate older SQLite databases."""
     conn = get_conn()
-    c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS users
-                 (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT,
-                  role TEXT DEFAULT 'customer', categories TEXT, rating REAL DEFAULT 0.0,
-                  rating_count INTEGER DEFAULT 0, is_verified INTEGER DEFAULT 0)''')
-    c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='requests'")
-    if not c.fetchone():
-        c.execute('''CREATE TABLE requests
-                     (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, username TEXT, text TEXT,
-                      category TEXT, subcategory TEXT, status TEXT DEFAULT 'new', master_id INTEGER,
-                      master_username TEXT, timing TEXT, contact TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
-    else:
-        for col, typ in [('is_verified', 'INTEGER DEFAULT 0'), ('timing', 'TEXT'), ('contact', 'TEXT'), ('created_at', 'TIMESTAMP'), ('group_message_id', 'INTEGER'), ('edit_history', 'TEXT DEFAULT "[]"'), ('is_banned', 'INTEGER DEFAULT 0')]:
-            try: c.execute(f'ALTER TABLE requests ADD COLUMN {col} {typ}')
-            except: pass
-    conn.commit(); conn.close()
+    try:
+        c = conn.cursor()
+        c.execute("""CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER UNIQUE,
+            username TEXT,
+            role TEXT DEFAULT 'customer',
+            categories TEXT,
+            rating REAL DEFAULT 0.0,
+            rating_count INTEGER DEFAULT 0,
+            is_verified INTEGER DEFAULT 0,
+            is_banned INTEGER DEFAULT 0
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            username TEXT,
+            text TEXT,
+            category TEXT,
+            subcategory TEXT,
+            status TEXT DEFAULT 'new',
+            master_id INTEGER,
+            master_username TEXT,
+            timing TEXT,
+            contact TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            group_message_id INTEGER,
+            edit_history TEXT DEFAULT '[]'
+        )""")
+        # Some deployed databases predate these fields. Keep all existing data and
+        # add each missing column to the table where the application reads it.
+        _ensure_columns(c, "users", {
+            "username": "TEXT", "role": "TEXT DEFAULT 'customer'",
+            "categories": "TEXT", "rating": "REAL DEFAULT 0.0",
+            "rating_count": "INTEGER DEFAULT 0", "is_verified": "INTEGER DEFAULT 0",
+            "is_banned": "INTEGER DEFAULT 0",
+        })
+        _ensure_columns(c, "requests", {
+            "username": "TEXT", "text": "TEXT", "category": "TEXT",
+            "subcategory": "TEXT", "status": "TEXT DEFAULT 'new'",
+            "master_id": "INTEGER", "master_username": "TEXT", "timing": "TEXT",
+            "contact": "TEXT", "created_at": "TIMESTAMP",
+            "group_message_id": "INTEGER", "edit_history": "TEXT DEFAULT '[]'",
+            "publication_messages": "TEXT DEFAULT '[]'",
+        })
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def _get_user(uid):
     conn = get_conn()
@@ -232,6 +282,91 @@ def _get_user_ids_by_role(role=None):
         return [r[0] for r in c.fetchall()]
     finally: conn.close()
 
+def _get_masters_for_category(category):
+    """Return only active, non-banned masters explicitly subscribed to category."""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT user_id, categories FROM users WHERE role='master' AND COALESCE(is_banned, 0)=0"
+        ).fetchall()
+        recipients = []
+        for row in rows:
+            try:
+                categories = json.loads(row["categories"] or "[]")
+            except (TypeError, ValueError):
+                categories = []
+            if isinstance(categories, list) and category in categories:
+                recipients.append(int(row["user_id"]))
+        return recipients
+    finally:
+        conn.close()
+
+
+def _save_publication_messages(request_id, messages):
+    conn = get_conn()
+    try:
+        conn.execute(
+            "UPDATE requests SET publication_messages=? WHERE id=?",
+            (json.dumps(messages, ensure_ascii=False), request_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _get_publication_messages(request_id):
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT publication_messages FROM requests WHERE id=?", (request_id,)
+        ).fetchone()
+        if not row or not row[0]:
+            return []
+        try:
+            value = json.loads(row[0])
+            return value if isinstance(value, list) else []
+        except (TypeError, ValueError):
+            return []
+    finally:
+        conn.close()
+
+
+def _accept_request_for_master(request_id, master_id, master_username):
+    """Atomically accept only if this active master subscribed to the request category."""
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        request = conn.execute(
+            "SELECT category, status, user_id FROM requests WHERE id=?", (request_id,)
+        ).fetchone()
+        master = conn.execute(
+            "SELECT role, categories, COALESCE(is_banned, 0) AS is_banned FROM users WHERE user_id=?",
+            (master_id,),
+        ).fetchone()
+        if not request or request["status"] != "new" or not master or request["user_id"] == master_id:
+            conn.rollback()
+            return False
+        try:
+            categories = json.loads(master["categories"] or "[]")
+        except (TypeError, ValueError):
+            categories = []
+        if (master["role"] != "master" or master["is_banned"] or
+                not isinstance(categories, list) or request["category"] not in categories):
+            conn.rollback()
+            return False
+        cursor = conn.execute(
+            "UPDATE requests SET status='accepted', master_id=?, master_username=? WHERE id=? AND status='new'",
+            (master_id, master_username, request_id),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 class Database:
     def __init__(self): init_db()
     def get_stats(self): return _get_stats()
@@ -241,6 +376,11 @@ class Database:
     def change_role(self, uid, role): _change_role(uid, role)
     def get_requests_filtered(self, status=None, limit=20): return _get_requests_filtered(status, limit)
     def get_user_ids_by_role(self, role=None): return _get_user_ids_by_role(role)
+    def get_masters_for_category(self, category): return _get_masters_for_category(category)
+    def save_publication_messages(self, request_id, messages): _save_publication_messages(request_id, messages)
+    def get_publication_messages(self, request_id): return _get_publication_messages(request_id)
+    def accept_request_for_master(self, request_id, master_id, master_username):
+        return _accept_request_for_master(request_id, master_id, master_username)
     def get_user(self, uid): return _get_user(uid)
     def save_user(self, uid, un, role, cats): _save_user(uid, un, role, cats)
     def verify_user(self, uid): _verify_user(uid)
@@ -255,5 +395,3 @@ class Database:
     def update_rating(self, mid, r): _update_rating(mid, r)
     def unsubscribe_master(self, uid): _unsub_master(uid)
     def archive_old_requests(self): _archive_old()
-
-init_db()

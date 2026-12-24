@@ -1,3 +1,5 @@
+from instance_guard import acquire_bot_lock
+acquire_bot_lock()
 import os, random, telebot
 from telebot import types
 from dotenv import load_dotenv
@@ -34,10 +36,55 @@ CATEGORIES = {
     'flora': {'name': '🌿 Растения/Животные', 'sub': ['Выгул', 'Передержка', 'Груминг', 'Полив', 'Уход за садом']},
     'other': {'name': '❓ Другое', 'sub': ['Разное']}
 }
+def deliver_request_to_category(request_id, request, notice=None):
+    category = request.get('category')
+    recipients = db.get_masters_for_category(category)
+    requester_id = request.get('user_id')
+    if requester_id is not None:
+        recipients = [master_id for master_id in recipients if int(master_id) != int(requester_id)]
+    cat_name = CATEGORIES.get(category, {}).get('name', category or 'Без категории')
+    prefix = (notice + '\n') if notice else '🆕 Новая заявка'
+    text = (prefix + ' №' + str(request_id) + '\n📂 ' + str(cat_name) + ' · ' +
+            str(request.get('subcategory') or '') + '\n⏰ ' + str(request.get('timing') or 'Не указано') +
+            '\n📝 ' + str(request.get('text') or '') +
+            '\n\n🔒 Контакт заказчика будет показан только после принятия заявки.')
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton('✅ Принять заявку', callback_data='accept_' + str(request_id)))
+    delivered = []
+    for master_id in recipients:
+        current = db.get_request(request_id)
+        if not current or current.get('status') != 'new':
+            break  # Another eligible subscriber may already have accepted it.
+        try:
+            sent = bot.send_message(master_id, text, reply_markup=markup)
+            delivered.append({'chat_id': master_id, 'message_id': sent.message_id})
+            db.save_publication_messages(request_id, delivered)
+            current = db.get_request(request_id)
+            if not current or current.get('status') != 'new':
+                try:
+                    bot.edit_message_text('✅ Заявка №' + str(request_id) + ' уже принята другим исполнителем.',
+                                          master_id, sent.message_id)
+                except Exception:
+                    pass
+                break
+        except Exception as exc:
+            print(f'Category delivery failed: request={request_id}, master={master_id}, error={exc}')
+    return delivered
+
+
+def close_published_request_copies(request_id, text):
+    for delivery in db.get_publication_messages(request_id):
+        try:
+            bot.edit_message_text(text, delivery['chat_id'], delivery['message_id'])
+        except Exception as exc:
+            print(f'Could not update request copy {delivery}: {exc}')
+
+
 STATUS_EMOJI = {'new': '🆕', 'accepted': '✅', 'in_progress': '⚙️', 'done': '✔️', 'cancelled': '❌', 'archived': '📦'}
 SPAM_WORDS = ['заработок', 'крипто', 'инвестиции', 'казино', 'бесплатно', 'акция']
 captcha_answers = {}
 user_states = {}
+MAIN_MENU_BUTTON = '🏠 Главное меню'
 
 def safe_edit(call, text, markup=None):
     if not text or not text.strip():
@@ -52,6 +99,19 @@ def safe_edit(call, text, markup=None):
             print(f'Empty text error: text={repr(text)}')
         else:
             print('Edit err:', e)
+def get_home_keyboard():
+    keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, one_time_keyboard=False)
+    keyboard.row(types.KeyboardButton(MAIN_MENU_BUTTON))
+    return keyboard
+
+
+def send_home_screen(chat_id, greeting='Выберите, что нужно сделать:'):
+    # Persistent reply-keyboard shortcut remains visible while inline screens change.
+    bot.send_message(chat_id, 'Кнопка «🏠 Главное меню» всегда доступна внизу экрана.',
+                     reply_markup=get_home_keyboard())
+    bot.send_message(chat_id, greeting, reply_markup=get_main_menu())
+
+
 def get_main_menu():
     m = types.InlineKeyboardMarkup(row_width=1)
     m.add(types.InlineKeyboardButton('🆘 Мне нужна помощь', callback_data='need_help'))
@@ -75,7 +135,7 @@ def get_master_settings_menu(user):
 def cmd_start(message):
     user = db.get_user(message.from_user.id)
     if user and user.get('is_verified'):
-        bot.send_message(message.chat.id, 'С возвращением!', reply_markup=get_main_menu())
+        send_home_screen(message.chat.id, 'С возвращением! Выберите, что нужно сделать:')
         return
     a, b = random.randint(1, 10), random.randint(1, 10)
     correct = a + b
@@ -94,8 +154,8 @@ def process_captcha(call):
     if ans == captcha_answers[uid]['correct']:
         db.verify_user(uid)
         if not db.get_user(uid): db.save_user(uid, call.from_user.username or call.from_user.first_name, 'customer', [])
-        safe_edit(call, '✅ Капча пройдена!')
-        bot.send_message(call.message.chat.id, 'Добро пожаловать!', reply_markup=get_main_menu())
+        safe_edit(call, '✅ Проверка пройдена!')
+        send_home_screen(call.message.chat.id, 'Добро пожаловать! Выберите, что нужно сделать:')
         del captcha_answers[uid]
     else:
         captcha_answers[uid]['attempts'] += 1
@@ -104,14 +164,19 @@ def process_captcha(call):
         else: bot.send_message(call.message.chat.id, 'Неверно, ещё раз')
     bot.answer_callback_query(call.id)
 
+@bot.message_handler(commands=['menu'])
+def cmd_menu(message):
+    send_home_screen(message.chat.id)
+
+
+@bot.message_handler(func=lambda message: (message.text or '').strip() == MAIN_MENU_BUTTON)
+def persistent_menu_button(message):
+    send_home_screen(message.chat.id)
+
+
 @bot.callback_query_handler(func=lambda c: c.data == 'home')
 def process_home(call):
     user_states.pop(call.from_user.id, None)
-    # Убираем reply-клавиатуру
-    try:
-        bot.send_message(call.message.chat.id, '\u200b', reply_markup=types.ReplyKeyboardRemove())
-    except:
-        pass
     safe_edit(call, '🏠 Главное меню', get_main_menu())
     bot.answer_callback_query(call.id)
 @bot.callback_query_handler(func=lambda c: c.data == 'info')
@@ -241,14 +306,24 @@ def confirm_contact(call):
     rid = db.save_request(uid, call.from_user.username or call.from_user.first_name,
                           state['text'], state['category'], state['subcategory'], state.get('timing', 'Не указано'), contact)
     cat_name = CATEGORIES.get(state['category'], {}).get('name', state['category'])
-    gm = '🆕 Заявка N' + str(rid) + '\n📂 ' + cat_name + ' (' + state['subcategory'] + ')\n⏰ ' + state.get('timing', 'Не указано') + '\n📝 ' + state['text']
-    m = types.InlineKeyboardMarkup()
-    m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
-    try:
-        msg = bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
-        db.update_group_message_id(rid, msg.message_id)
-    except Exception as e: print('Group err:', e)
-    bot.send_message(call.message.chat.id, '✅ Заявка N' + str(rid) + ' передана мастерам!', reply_markup=get_main_menu())
+    delivered = deliver_request_to_category(rid, {
+        'category': state['category'], 'subcategory': state['subcategory'],
+        'timing': state.get('timing', 'Не указано'), 'text': state['text'], 'user_id': uid,
+    })
+    if not delivered:
+        db.update_request_status(rid, 'publication_failed', None, None)
+        try:
+            bot.send_message(ADMIN_ID, f'⚠️ Заявка №{rid} не доставлена: нет доступных подписчиков категории {state["category"]}.')
+        except Exception:
+            pass
+        bot.send_message(call.message.chat.id,
+            '⚠️ Заявка сохранена, но сейчас её не удалось доставить подписчикам этой категории.\n'
+            'В общую группу она не публиковалась. Попробуйте позже или свяжитесь с администратором.')
+    else:
+        bot.send_message(call.message.chat.id,
+            '✅ Заявка №' + str(rid) + ' отправлена исполнителям категории «' + cat_name + '».\n'
+            'Её получили ' + str(len(delivered)) + ' подписчик(а/ов). В общей группе заявка не публикуется.',
+            reply_markup=get_main_menu())
     user_states.pop(uid, None)
     bot.answer_callback_query(call.id)
 
@@ -328,14 +403,7 @@ def unsub_master(call):
     
     db.unsubscribe_master(uid)
     
-    # Уведомление в группу мастеров
-    mun = '@' + call.from_user.username if call.from_user.username else call.from_user.first_name
-    try:
-        bot.send_message(MASTERS_GROUP_ID, f'🚫 Мастер @{mun} отписался от рассылки.')
-    except:
-        pass
-        
-    safe_edit(call, '🚫 Вы отписаны от рассылок мастеров.', get_main_menu())
+    safe_edit(call, '🚫 Вы отписаны от уведомлений исполнителей.', get_main_menu())
     bot.answer_callback_query(call.id)
 
 @bot.callback_query_handler(func=lambda c: c.data == 'edit_cats')
@@ -396,9 +464,9 @@ def finish_cats(call):
     invite_link = os.getenv('GROUP_INVITE_LINK', '')
     if invite_link:
         m_invite = types.InlineKeyboardMarkup(row_width=1)
-        m_invite.add(types.InlineKeyboardButton('➕ Вступить в группу мастеров', url=invite_link))
+        m_invite.add(types.InlineKeyboardButton('👥 Общая группа исполнителей', url=invite_link))
         m_invite.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
-        bot.send_message(uid, '🎉 Поздравляем с регистрацией!\n\nЧтобы получать уведомления о новых заказах, обязательно вступите в нашу группу:', reply_markup=m_invite)
+        bot.send_message(uid, '🎉 Подписка настроена! Новые заявки выбранных категорий будут приходить сюда, в личный чат с ботом.\n\nГруппа исполнителей — для общения; вступать в неё для получения заявок не нужно:', reply_markup=m_invite)
     
     safe_edit(call, '✅ Вы зарегистрированы как мастер!', get_main_menu())
     user_states.pop(uid, None)
@@ -419,8 +487,17 @@ def accept_req(call):
         return
     req = db.get_request(rid)
     if not req or req['status'] != 'new':
-        bot.answer_callback_query(call.id, 'Уже неактивна'); return
-    db.update_request_status(rid, 'accepted', mid, mun)
+        bot.answer_callback_query(call.id, 'Заявка уже недоступна'); return
+    if not db.accept_request_for_master(rid, mid, mun):
+        bot.answer_callback_query(call.id, 'Заявка уже принята или ваша подписка не подходит.', show_alert=True)
+        return
+    accepted_text = ('✅ Заявка №' + str(rid) + ' уже принята исполнителем @' + mun +
+                     '.\nНовые заявки этой категории будут приходить отдельным сообщением.')
+    for delivery in db.get_publication_messages(rid):
+        try:
+            bot.edit_message_text(accepted_text, delivery['chat_id'], delivery['message_id'])
+        except Exception as exc:
+            print(f'Could not update delivered request copy {delivery}: {exc}')
     try:
         m_nav = types.InlineKeyboardMarkup(row_width=1)
         m_nav.add(types.InlineKeyboardButton('📞 Связаться с мастером', url='tg://user?id=' + str(mid)))
@@ -505,19 +582,14 @@ def get_cancel_comment(message):
     uid = message.from_user.id
     rid = user_states[uid]['rid']
     req = db.get_request(rid)
-    db.update_request_status(rid, 'new', None, None)
     mun = message.from_user.username or message.from_user.first_name
     cn = CATEGORIES.get(req['category'], {}).get('name', req['category'])
-    gm = '🔄 Заявка №' + str(rid) + ' снова доступна!\n📂 ' + cn + '\n📝 ' + req['text'] + '\n⚠️ Отказ от @' + mun + ': ' + message.text
-    m = types.InlineKeyboardMarkup()
-    m.add(types.InlineKeyboardButton('✅ Принять', callback_data='accept_' + str(rid)))
-    if req.get('group_message_id'):
-        try:
-            bot.edit_message_text(gm, MASTERS_GROUP_ID, req['group_message_id'], reply_markup=m)
-        except: pass
-    else:
-        try: bot.send_message(MASTERS_GROUP_ID, gm, reply_markup=m)
-        except: pass
+    db.update_request_status(rid, 'new', None, None)
+    delivered = deliver_request_to_category(
+        rid, req, notice='🔄 Заявка снова доступна после отказа исполнителя'
+    )
+    if not delivered and db.get_request(rid).get('status') == 'new':
+        db.update_request_status(rid, 'publication_failed', None, None)
     try:
         m_nav = types.InlineKeyboardMarkup(row_width=1)
         m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
@@ -527,7 +599,7 @@ def get_cancel_comment(message):
     m = types.InlineKeyboardMarkup(row_width=2)
     m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='my_req_active'))
-    bot.send_message(message.chat.id, '✅ Заявка возвращена в пул.', reply_markup=m)
+    bot.send_message(message.chat.id, '✅ Заявка возвращена подписчикам её категории.', reply_markup=m)
     user_states.pop(uid, None)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith('cancel_req_'))
@@ -548,7 +620,8 @@ def get_cancel_comment_customer(message):
     rid = user_states[uid]['rid']
     req = db.get_request(rid)
     db.update_request_status(rid, 'cancelled', None, None)
-    # Редактируем сообщение в группе
+    close_published_request_copies(rid, '❌ Заявка №' + str(rid) + ' отменена заказчиком.')
+    # Для исторических заявок с прежней групповой публикацией также обновляем старый пост.
     if req.get('group_message_id'):
         try:
             cat_name = CATEGORIES.get(req['category'], {}).get('name', req['category'])
@@ -573,7 +646,8 @@ def do_cancel(call):
     rid = int(call.data.split('_')[2])
     req = db.get_request(rid)
     db.update_request_status(rid, 'cancelled', None, None)
-    # Редактируем сообщение в группе
+    close_published_request_copies(rid, '❌ Заявка №' + str(rid) + ' отменена.')
+    # Для исторических заявок с прежней групповой публикацией также обновляем старый пост.
     if req.get('group_message_id'):
         try:
             cat_name = CATEGORIES.get(req['category'], {}).get('name', req['category'])
@@ -978,8 +1052,6 @@ def cancel_and_redirect(call):
 def catch_all(call):
     bot.answer_callback_query(call.id, '⚠️ Кнопка неактивна')
 
-print('🚀 Бот запущен!')
-
 # ==================== ГЛОБАЛЬНЫЙ БЛОКИРОВЩИК ТЕКСТА ====================
 ALLOWED_TEXT_STATES = [
     'waiting_for_text', 'editing_text', 'waiting_for_custom_time',
@@ -1000,4 +1072,20 @@ def handle_unsolicited_text(message):
         m.add(types.InlineKeyboardButton('🏠 Главное меню', callback_data='home'))
         bot.send_message(message.chat.id, '⚠️ Пожалуйста, используйте кнопки меню.\nДля создания заявки нажмите «🆘 Мне нужна помощь».', reply_markup=m)
 
-bot.infinity_polling()
+def configure_telegram_menu():
+    try:
+        bot.set_my_commands([
+            types.BotCommand('start', 'Открыть бота'),
+            types.BotCommand('menu', 'Главное меню'),
+            types.BotCommand('admin', 'Админ-панель'),
+        ])
+        if hasattr(types, 'MenuButtonCommands'):
+            bot.set_chat_menu_button(menu_button=types.MenuButtonCommands())
+    except Exception as exc:
+        print(f'Telegram menu configuration warning: {exc}', flush=True)
+
+
+if __name__ == "__main__":
+    configure_telegram_menu()
+    print("🚀 Бот запущен!", flush=True)
+    bot.infinity_polling()
