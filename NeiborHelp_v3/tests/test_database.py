@@ -16,6 +16,18 @@ class DatabaseSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_refusal_is_atomic_and_reason_persists(self):
+        db = self
+        rid = db.db.save_request(55, 'client', 'test', 'repair', 'test')
+        db.db.update_request_status(rid, 'accepted', 88, 'master')
+        self.assertFalse(db.db.reopen_after_master_refusal(rid, 99, 'wrong'))
+        self.assertTrue(db.db.reopen_after_master_refusal(rid, 88, 'Нет времени'))
+        row = db.db.get_request(rid)
+        self.assertEqual(row['status'], 'new')
+        self.assertIsNone(row['master_id'])
+        self.assertEqual(row['last_refusal_reason'], 'Нет времени')
+        self.assertFalse(db.db.reopen_after_master_refusal(rid, 88, 'again'))
+
     def test_user_request_admin_and_rating_operations(self):
         self.db.save_user(101, "neighbor", "master", ["repair"])
         self.db.save_user(202, "resident", "customer", [])

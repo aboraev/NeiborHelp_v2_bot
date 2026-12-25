@@ -71,6 +71,7 @@ def init_db():
             "group_message_id": "INTEGER",
             "edit_history": "TEXT DEFAULT '[]'",
             "publication_messages": "TEXT DEFAULT '[]'",
+            "last_refusal_reason": "TEXT",
         })
         conn.commit()
     except Exception:
@@ -139,6 +140,18 @@ def _save_category_topic(category, chat_id, thread_id):
             (category, chat_id, thread_id),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+def _reopen_after_master_refusal(request_id, master_id, reason):
+    conn = get_conn()
+    try:
+        result = conn.execute("""UPDATE requests SET status='new', master_id=NULL,
+            master_username=NULL, last_refusal_reason=?
+            WHERE id=? AND master_id=? AND status IN ('accepted','in_progress')""",
+            (reason, request_id, master_id))
+        conn.commit()
+        return result.rowcount == 1
     finally:
         conn.close()
 
@@ -446,6 +459,7 @@ class Database:
     def get_category_topic(self, category, chat_id): return _get_category_topic(category, chat_id)
     def save_category_topic(self, category, chat_id, thread_id): return _save_category_topic(category, chat_id, thread_id)
     def delete_all_requests(self): return _delete_all_requests()
+    def reopen_after_master_refusal(self, rid, uid, reason): return _reopen_after_master_refusal(rid, uid, reason)
     def get_active_requests_for_admin(self): return _get_active_requests_for_admin()
     def archive_active_requests(self): return _archive_active_requests()
     def get_requests_by_user(self, uid): return _get_reqs_by_user(uid)

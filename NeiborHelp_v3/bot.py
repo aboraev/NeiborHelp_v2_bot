@@ -38,6 +38,8 @@ def request_post_text(request_id, request, status='new'):
     }.get(status, '📋 ЗАЯВКА')
     text = (f'{heading} №{request_id}\n📂 {cat_name} · {request.get("subcategory") or ""}'
             f'\n⏰ {request.get("timing") or "Не указано"}\n📝 {request.get("text") or ""}')
+    if status == 'new' and request.get('last_refusal_reason'):
+        text += '\n\n🔄 Предыдущий исполнитель отказался. Причина: ' + request['last_refusal_reason']
     if status == 'accepted':
         text += f'\n\nИсполнитель: {request.get("master_username") or request.get("master_id") or "не указан"}'
     elif status == 'new':
@@ -675,18 +677,23 @@ def cancel_after(call):
     user_states[call.from_user.id] = {'state': 'waiting_for_comment', 'rid': rid}
     m = types.InlineKeyboardMarkup()
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='progress_' + str(rid)))
-    safe_edit(call, '⚠️ Напишите причину отказа:', m)
+    safe_edit(call, '⚠️ Напишите причину отказа. Её увидят заказчик и участники группы мастеров:', m)
     bot.answer_callback_query(call.id)
 
 @bot.message_handler(func=lambda m: getattr(m.chat, 'type', 'private') == 'private' and user_states.get(m.from_user.id, {}).get('state') == 'waiting_for_comment' and bool(getattr(m, 'text', None)))
 def get_cancel_comment(message):
     uid = message.from_user.id
     rid = user_states[uid]['rid']
+    reason = message.text.strip()
+    if not reason or len(reason) > 500:
+        bot.send_message(message.chat.id, 'Укажите причину текстом до 500 символов.')
+        return
+    if not db.reopen_after_master_refusal(rid, uid, reason):
+        user_states.pop(uid, None)
+        bot.send_message(message.chat.id, 'Заявка больше не закреплена за вами.')
+        return
     req = db.get_request(rid)
-    mun = message.from_user.username or message.from_user.first_name
-    cn = CATEGORIES.get(req['category'], {}).get('name', req['category'])
-    db.update_request_status(rid, 'new', None, None)
-    reopened = db.get_request(rid)
+    reopened = req
     existing_publications = db.get_publication_messages(rid)
     if existing_publications or reopened.get('group_message_id'):
         close_published_request_copies(
@@ -700,7 +707,7 @@ def get_cancel_comment(message):
         m_nav = types.InlineKeyboardMarkup(row_width=1)
         m_nav.add(types.InlineKeyboardButton('📋 Мои заказы', callback_data='my_requests_menu'))
         m_nav.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
-        bot.send_message(req['user_id'], '⚠️ Мастер отказался от заявки №' + str(rid) + '. Она снова в поиске.', reply_markup=m_nav)
+        bot.send_message(req['user_id'], '⚠️ Мастер отказался от заявки №' + str(rid) + '. Она снова в поиске.\nПричина: ' + reason, reply_markup=m_nav)
     except: pass
     m = types.InlineKeyboardMarkup(row_width=2)
     m.add(types.InlineKeyboardButton('🏠 Главная', callback_data='home'))
