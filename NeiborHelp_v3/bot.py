@@ -1,10 +1,13 @@
 from instance_guard import acquire_bot_lock
 acquire_bot_lock()
-import json, os, random, telebot
+import json, os, random, uuid, telebot
+from threading import RLock
 from telebot import types
 from dotenv import load_dotenv
 load_dotenv(os.path.expanduser('~/.env'))
-from database import Database
+from database import (Database, seed_and_load_categories, create_catalog_category,
+                      update_catalog_category, catalog_announcements,
+                      mark_catalog_announcement_sent)
 BOT_TOKEN = os.getenv('BOT_TOKEN')
 MASTERS_GROUP_ID = int(os.getenv('MASTERS_GROUP_ID'))
 ADMIN_ID = int(os.getenv('ADMIN_ID'))
@@ -25,6 +28,8 @@ CATEGORIES = {
     'borrow': {'name': '🤝 Одолжить', 'sub': ['Инструменты', 'Бытовые вещи', 'Детские вещи', 'Другое']},
     'other': {'name': '❓ Другое', 'sub': ['Разное']}
 }
+# Existing keys remain stable so saved subscriptions and forum topics continue to work.
+CATEGORIES = seed_and_load_categories(CATEGORIES)
 def request_post_text(request_id, request, status='new'):
     category = request.get('category')
     cat_name = CATEGORIES.get(category, {}).get('name', category or 'Без категории')
@@ -89,6 +94,8 @@ def ensure_category_topics():
     for key, category in CATEGORIES.items():
         name = category['name'][:128]
         thread_id = desired[key]
+        if not category['enabled'] and not thread_id:
+            continue  # Draft topics are created only upon publication.
         try:
             if thread_id:
                 try:
@@ -158,6 +165,10 @@ SPAM_WORDS = ['заработок', 'крипто', 'инвестиции', 'к�
 captcha_answers = {}
 user_states = {}
 MAIN_MENU_BUTTON = '🏠 Главное меню'
+HELP_BUTTON = '🛠️ Я могу помочь'
+EDIT_CATS_BUTTON = '⚙️ Изменить категории'
+BECOME_MASTER_BUTTON = '🙋 Готов помочь'
+FINISH_CATS_BUTTON = '✔️ Готово'
 
 def safe_edit(call, text, markup=None):
     if not text or not text.strip():
@@ -188,7 +199,7 @@ def send_home_screen(chat_id, greeting='Выберите, что нужно сд
 def get_main_menu():
     m = types.InlineKeyboardMarkup(row_width=1)
     m.add(types.InlineKeyboardButton('🆘 Мне нужна помощь', callback_data='need_help'))
-    m.add(types.InlineKeyboardButton('🛠️ Я могу помочь', callback_data='master_settings'))
+    m.add(types.InlineKeyboardButton(HELP_BUTTON, callback_data='master_settings'))
     m.add(types.InlineKeyboardButton('📋 Мои заявки', callback_data='my_requests_menu'))
     m.add(types.InlineKeyboardButton('ℹ️ Инфо', callback_data='info'))
     return m
@@ -196,10 +207,10 @@ def get_main_menu():
 def get_master_settings_menu(user):
     m = types.InlineKeyboardMarkup(row_width=1)
     if user and user['role'] == 'master':
-        m.add(types.InlineKeyboardButton('⚙️ Изменить категории', callback_data='edit_cats'))
+        m.add(types.InlineKeyboardButton(EDIT_CATS_BUTTON, callback_data='edit_cats'))
         m.add(types.InlineKeyboardButton('🚫 Отписаться от мастеров', callback_data='unsubscribe_master'))
     else:
-        m.add(types.InlineKeyboardButton('🚀 Стать мастером', callback_data='edit_cats'))
+        m.add(types.InlineKeyboardButton(BECOME_MASTER_BUTTON, callback_data='edit_cats'))
     m.add(types.InlineKeyboardButton('🆘 Мне нужна помощь', callback_data='need_help'))
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='home'))
     return m
@@ -272,7 +283,9 @@ def show_info(call):
 def need_help(call):
     user_states[call.from_user.id] = {'state': 'waiting_for_category'}
     m = types.InlineKeyboardMarkup(row_width=1)
-    for k, v in CATEGORIES.items(): m.add(types.InlineKeyboardButton(v['name'], callback_data='cat_' + k))
+    for k, v in CATEGORIES.items():
+        if v['enabled']:
+            m.add(types.InlineKeyboardButton(v['name'], callback_data='cat_' + k))
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='home'))
     safe_edit(call, '📝 Выберите категорию:', m)
     bot.answer_callback_query(call.id)
@@ -283,7 +296,11 @@ def pick_cat(call):
     if user_states.get(uid, {}).get('state') != 'waiting_for_category':
         bot.answer_callback_query(call.id); return
     cat = call.data.split('_', 1)[1]
-    subs = CATEGORIES[cat]['sub']
+    category = CATEGORIES.get(cat)
+    if not category or not category['enabled']:
+        bot.answer_callback_query(call.id, 'Эта категория больше недоступна.', show_alert=True)
+        return
+    subs = category['sub']
     if not subs:
         user_states[uid] = {'state': 'waiting_for_text', 'category': cat, 'subcategory': 'Другое'}
         m = types.InlineKeyboardMarkup(row_width=2)
@@ -291,9 +308,12 @@ def pick_cat(call):
               types.InlineKeyboardButton('🏠 Главное', callback_data='cancel_and_home'))
         safe_edit(call, '📝 Опишите задачу (до 300 символов):\nКатегория: ' + CATEGORIES[cat]['name'], m)
     else:
-        user_states[uid] = {'state': 'waiting_for_subcategory', 'category': cat}
+        token = uuid.uuid4().hex[:12]
+        user_states[uid] = {'state': 'waiting_for_subcategory', 'category': cat,
+                            'sub_options': tuple(subs), 'sub_token': token}
         m = types.InlineKeyboardMarkup(row_width=1)
-        for s in subs: m.add(types.InlineKeyboardButton(s, callback_data='sub_' + cat + '_' + s))
+        for i, sub in enumerate(subs):
+            m.add(types.InlineKeyboardButton(sub, callback_data=f'sub_{token}_{i}'))
         m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='need_help'))
         safe_edit(call, '📝 ' + CATEGORIES[cat]['name'] + '\nВыберите подкатегорию:', m)
     bot.answer_callback_query(call.id)
@@ -303,12 +323,24 @@ def pick_sub(call):
     uid = call.from_user.id
     if user_states.get(uid, {}).get('state') != 'waiting_for_subcategory':
         bot.answer_callback_query(call.id); return
+    state = user_states[uid]
+    cat = state['category']
+    category = CATEGORIES.get(cat)
     parts = call.data.split('_', 2)
-    user_states[uid] = {'state': 'waiting_for_text', 'category': parts[1], 'subcategory': parts[2]}
+    if (len(parts) != 3 or parts[1] != state['sub_token'] or not parts[2].isascii()
+            or not parts[2].isdigit() or len(parts[2]) > 2
+            or int(parts[2]) >= len(state['sub_options'])):
+        bot.answer_callback_query(call.id, 'Выберите подкатегорию в актуальном меню.', show_alert=True)
+        return
+    sub = state['sub_options'][int(parts[2])]
+    if not category or not category['enabled'] or sub not in category['sub']:
+        bot.answer_callback_query(call.id, 'Этот раздел больше недоступен.', show_alert=True)
+        return
+    user_states[uid] = {'state': 'waiting_for_text', 'category': cat, 'subcategory': sub}
     m = types.InlineKeyboardMarkup(row_width=2)
     m.add(types.InlineKeyboardButton('◀️ Назад', callback_data='cancel_and_need_help'),
           types.InlineKeyboardButton('🏠 Главное', callback_data='cancel_and_home'))
-    safe_edit(call, '📝 Опишите задачу (до 300 символов):\n' + CATEGORIES[parts[1]]['name'] + ' - ' + parts[2], m)
+    safe_edit(call, '📝 Опишите задачу (до 300 символов):\n' + category['name'] + ' - ' + sub, m)
     bot.answer_callback_query(call.id)
 
 @bot.message_handler(func=lambda m: getattr(m.chat, 'type', 'private') == 'private' and user_states.get(m.from_user.id, {}).get('state') == 'waiting_for_text' and bool(getattr(m, 'text', None)))
@@ -374,6 +406,13 @@ def confirm_contact(call):
     state = user_states.get(uid, {})
     if state.get('state') != 'waiting_for_contact':
         bot.answer_callback_query(call.id); return
+    category = CATEGORIES.get(state['category'])
+    if (not category or not category['enabled'] or
+            (category['sub'] and state['subcategory'] not in category['sub']) or
+            (not category['sub'] and state['subcategory'] != 'Другое')):
+        bot.answer_callback_query(call.id, 'Категория изменилась. Выберите её заново.', show_alert=True)
+        user_states.pop(uid, None)
+        return
     username = call.from_user.username
     if username:
         contact = '@' + username
@@ -502,15 +541,17 @@ def update_cats_keyboard(message, selected):
     m = types.InlineKeyboardMarkup(row_width=1)
     category_buttons = []
     for k, v in CATEGORIES.items():
+        if not v['enabled']:
+            continue
         label = '✅ ' + v['name'] if k in selected else '⭕ ' + v['name']
         category_buttons.append(types.InlineKeyboardButton(label, callback_data='toggle_' + k))
     for idx in range(0, len(category_buttons), 2):
         m.row(*category_buttons[idx:idx + 2])
     # Keep selection separate from navigation/actions for a clearer mobile layout.
-    m.row(types.InlineKeyboardButton('✔️ Готово', callback_data='finish_cats'))
+    m.row(types.InlineKeyboardButton(FINISH_CATS_BUTTON, callback_data='finish_cats'))
     if selected: m.row(types.InlineKeyboardButton('🔄 Сбросить выбор', callback_data='reset_cats'))
     m.row(types.InlineKeyboardButton('◀️ Назад', callback_data='master_settings'))
-    names = ', '.join(CATEGORIES[c]['name'] for c in selected) if selected else 'ничего'
+    names = ', '.join(v['name'] for k, v in CATEGORIES.items() if k in selected and v['enabled']) or 'ничего'
     t = '🛠️ Выберите категории помощи (отметьте нужные):\n' + names + '\n\n──────────\nУправление выбором — кнопки ниже.'
     try: bot.edit_message_text(t, message.chat.id, message.message_id, reply_markup=m)
     except: bot.send_message(message.chat.id, t, reply_markup=m)
@@ -521,6 +562,9 @@ def toggle_cat(call):
     if user_states.get(uid, {}).get('state') != 'waiting_for_categories':
         bot.answer_callback_query(call.id); return
     cat = call.data.split('_', 1)[1]
+    if not CATEGORIES.get(cat, {}).get('enabled'):
+        bot.answer_callback_query(call.id, 'Эта категория отключена.', show_alert=True)
+        return
     sel = user_states[uid]['selected']
     if cat in sel: sel.remove(cat)
     else: sel.append(cat)
@@ -543,6 +587,11 @@ def finish_cats(call):
     if state.get('state') != 'waiting_for_categories':
         bot.answer_callback_query(call.id); return
     sel = state.get('selected', [])
+    # Retain subscriptions to hidden categories even after changing visible choices.
+    user = db.get_user(uid)
+    previous = (user.get('categories') or []) if user and user['role'] == 'master' else []
+    sel = [k for k in sel if CATEGORIES.get(k, {}).get('enabled')]
+    sel += [k for k in previous if k not in sel and not CATEGORIES.get(k, {}).get('enabled')]
     if not sel:
         bot.send_message(call.message.chat.id, '⚠️ Выберите хотя бы одну категорию!')
         bot.answer_callback_query(call.id); return
@@ -824,7 +873,9 @@ def admin_only(func):
 @bot.message_handler(commands=['admin'])
 @admin_only
 def cmd_admin(message):
+    user_states.pop(message.from_user.id, None)
     m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('🗂 Категории', callback_data='catalog:list:0'))
     m.add(types.InlineKeyboardButton('📊 Статистика', callback_data='admin_stats'))
     m.add(types.InlineKeyboardButton('👥 Пользователи', callback_data='admin_users'))
     m.add(types.InlineKeyboardButton('📋 Заявки', callback_data='admin_requests'))
@@ -834,12 +885,217 @@ def cmd_admin(message):
 @bot.callback_query_handler(func=lambda c: c.data == 'admin_home')
 @admin_only
 def admin_home(call):
+    user_states.pop(call.from_user.id, None)
     m = types.InlineKeyboardMarkup(row_width=1)
+    m.add(types.InlineKeyboardButton('🗂 Категории', callback_data='catalog:list:0'))
     m.add(types.InlineKeyboardButton('📊 Статистика', callback_data='admin_stats'))
     m.add(types.InlineKeyboardButton('👥 Пользователи', callback_data='admin_users'))
     m.add(types.InlineKeyboardButton('📋 Заявки', callback_data='admin_requests'))
     m.add(types.InlineKeyboardButton('📢 Рассылки', callback_data='admin_broadcast'))
     safe_edit(call, '🔐 Панель администратора', m)
+
+# Category admin screens run only behind the existing private-chat admin check.
+_catalog_lock = RLock()
+
+
+def catalog_buttons(*buttons):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for label, data in buttons:
+        markup.add(types.InlineKeyboardButton(label, callback_data=data))
+    return markup
+
+
+def catalog_opening_text(category):
+    subcategories = ', '.join(category['sub'])
+    return (f'📢 Открыта новая категория: «{category["name"]}»\n'
+            f'Подкатегории: {subcategories}\n\n'
+            f'Чтобы принимать заявки, откройте личный чат с ботом: {MAIN_MENU_BUTTON} → '
+            f'{HELP_BUTTON} → {EDIT_CATS_BUTTON} → отметьте нужные категории → {FINISH_CATS_BUTTON}.\n'
+            f'Если вы ещё не мастер, выберите «{BECOME_MASTER_BUTTON}» вместо «{EDIT_CATS_BUTTON}».')
+
+
+def send_catalog_announcements(key):
+    # General is addressed without message_thread_id; topic 1 is not passed to sendMessage.
+    for row in catalog_announcements(key):
+        bot.send_message(MASTERS_GROUP_ID, row['body'])
+        mark_catalog_announcement_sent(row['id'])
+
+
+def prepare_catalog_topic(key, name):
+    thread_id = db.get_category_topic(key, MASTERS_GROUP_ID)
+    if not thread_id:
+        thread_id = bot.create_forum_topic(MASTERS_GROUP_ID, name).message_thread_id
+        db.save_category_topic(key, MASTERS_GROUP_ID, thread_id)
+    else:
+        try:
+            bot.edit_forum_topic(MASTERS_GROUP_ID, thread_id, name=name)
+        except Exception as exc:
+            if not topic_unchanged(exc):
+                raise
+
+
+def catalog_card(call, key):
+    category = CATEGORIES[key]
+    bound = db.get_category_topic(key, MASTERS_GROUP_ID)
+    status = 'Включена' if category['enabled'] else ('Черновик' if category['draft'] else 'Отключена')
+    subs = ', '.join(category['sub']) or 'нет'
+    buttons = [('Переименовать', f'catalog:name:{key}'),
+               ('Изменить список подкатегорий', f'catalog:subs:{key}')]
+    if category['enabled']:
+        buttons.append(('Отключить', f'catalog:disable:{key}'))
+    elif category['draft'] or not bound:
+        buttons.append(('Открыть категорию', f'catalog:open:{key}'))
+    else:
+        buttons.append(('Включить', f'catalog:enable:{key}'))
+    if catalog_announcements(key):
+        buttons.append(('Отправить ожидающие объявления', f'catalog:retry:{key}'))
+    buttons.append(('Назад к категориям', 'catalog:list:0'))
+    safe_edit(call, f'{category["name"]} — {status}\nПодкатегории: {subs}', catalog_buttons(*buttons))
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith('catalog:'))
+@admin_only
+def admin_catalog(call):
+    global CATEGORIES
+    with _catalog_lock:
+        uid = call.from_user.id
+        parts = call.data.split(':')
+        if len(parts) != 3:
+            bot.answer_callback_query(call.id); return
+        _, action, key = parts
+        if action == 'apply':
+            state = user_states.get(uid, {})
+            if state.get('state') != 'catalog_confirm' or state.get('token') != key:
+                bot.answer_callback_query(call.id, 'Это подтверждение устарело.', show_alert=True)
+                return
+            op, cat, payload = state['operation'], state['key'], state['payload']
+            try:
+                before = CATEGORIES.get(cat, {})
+                announcement = None
+                if op == 'new':
+                    create_catalog_category(cat, payload['name'], payload['subcategories'])
+                elif op == 'open':
+                    if before['enabled'] or not before['sub']:
+                        raise ValueError('Для открытия нужны черновик и хотя бы одна подкатегория.')
+                    prepare_catalog_topic(cat, before['name'])
+                    update_catalog_category(cat, enabled=True, opened=True,
+                                            announcement=catalog_opening_text(before))
+                else:
+                    if op == 'name' and db.get_category_topic(cat, MASTERS_GROUP_ID):
+                        prepare_catalog_topic(cat, payload['name'])
+                    if op == 'subs' and before['enabled']:
+                        previous = {sub.casefold() for sub in before['sub']}
+                        added = [sub for sub in payload['subcategories'] if sub.casefold() not in previous]
+                        if added:
+                            announcement = (f'📢 Новые подкатегории в «{before["name"]}»: '
+                                            + ', '.join(added)
+                                            + '.\nПодписанным на основную категорию ничего менять не нужно.')
+                    update_catalog_category(cat, announcement=announcement, **payload)
+                CATEGORIES = seed_and_load_categories({})
+            except ValueError as exc:
+                bot.answer_callback_query(call.id, str(exc)[:180], show_alert=True); return
+            except Exception as exc:
+                log_topic_error(cat, exc)
+                bot.answer_callback_query(call.id, 'Не удалось завершить изменение. Проверьте журнал и повторите.', show_alert=True)
+                return
+            user_states.pop(uid, None)
+            if op == 'open' or announcement:
+                try:
+                    send_catalog_announcements(cat)
+                except Exception as exc:
+                    log_topic_error('объявление', exc)
+                    catalog_card(call, cat)
+                    bot.answer_callback_query(call.id, 'Категория сохранена. Объявление в очереди; повторите отправку из карточки.', show_alert=True)
+                    return
+            catalog_card(call, cat)
+        elif action == 'retry' and key in CATEGORIES:
+            try:
+                send_catalog_announcements(key)
+            except Exception as exc:
+                log_topic_error('объявление', exc)
+                bot.answer_callback_query(call.id, 'Не удалось отправить объявление. Оно осталось в очереди.', show_alert=True)
+                return
+            catalog_card(call, key)
+        elif action == 'open' and key in CATEGORIES and not CATEGORIES[key]['enabled']:
+            catalog_confirm(call.message.chat.id, uid, 'open', key, {},
+                            'Открыть категорию, настроить её тему и объявить об этом в «Информации»?')
+        elif action == 'list' and key.isascii() and key.isdigit() and len(key) <= 6:
+            user_states.pop(uid, None)
+            items = list(CATEGORIES.items())
+            page = min(int(key), max(0, (len(items) - 1) // 12))
+            buttons = [('Добавить категорию', 'catalog:new:-')]
+            buttons += [(('✅ ' if item['enabled'] else '⚪ ') + item['name'], f'catalog:show:{cat}')
+                        for cat, item in items[page * 12:(page + 1) * 12]]
+            if page:
+                buttons.append(('Предыдущая страница', f'catalog:list:{page - 1}'))
+            if (page + 1) * 12 < len(items):
+                buttons.append(('Следующая страница', f'catalog:list:{page + 1}'))
+            buttons.append(('Назад в админку', 'admin_home'))
+            safe_edit(call, 'Категории: ✅ включена, ⚪ отключена или черновик.', catalog_buttons(*buttons))
+        elif action == 'show' and key in CATEGORIES:
+            user_states.pop(uid, None)
+            catalog_card(call, key)
+        elif action == 'new' or (action in ('name', 'subs') and key in CATEGORIES):
+            user_states[uid] = {'state': 'catalog_input', 'operation': action, 'key': key}
+            prompt = {'new': 'Первая строка — название категории. Далее перечислите подкатегории: по одной на строку.',
+                      'name': 'Отправьте новое название категории.',
+                      'subs': 'Отправьте полный обновлённый список: по одной подкатегории на строку. Чтобы убрать все, отправьте «-».'}[action]
+            if action == 'subs' and CATEGORIES[key]['sub']:
+                prompt += '\n\nТекущий список:\n' + '\n'.join(CATEGORIES[key]['sub'])
+            safe_edit(call, prompt, catalog_buttons(('Отмена', 'catalog:list:0')))
+        elif action in ('disable', 'enable') and key in CATEGORIES:
+            if action == 'enable' and (CATEGORIES[key]['draft'] or not db.get_category_topic(key, MASTERS_GROUP_ID)):
+                bot.answer_callback_query(call.id, 'Сначала нужна тема категории.', show_alert=True); return
+            text = ('Скрыть категорию для новых заявок? Старые заявки, тема и подписки останутся.'
+                    if action == 'disable' else 'Снова показывать категорию в меню?')
+            catalog_confirm(call.message.chat.id, uid, action, key, {'enabled': action == 'enable'}, text)
+        else:
+            bot.answer_callback_query(call.id, 'Действие недоступно.'); return
+        bot.answer_callback_query(call.id)
+
+
+def catalog_confirm(chat_id, uid, operation, key, payload, text):
+    token = uuid.uuid4().hex
+    user_states[uid] = {'state': 'catalog_confirm', 'operation': operation,
+                        'key': key, 'payload': payload, 'token': token}
+    back = f'catalog:show:{key}' if key in CATEGORIES else 'catalog:list:0'
+    bot.send_message(chat_id, text, reply_markup=catalog_buttons(
+        ('Подтвердить', f'catalog:apply:{token}'), ('Отмена', back)))
+
+
+@bot.message_handler(content_types=['text'], chat_types=['private'], func=lambda m:
+    m.from_user.id == ADMIN_ID and bool(m.text) and not m.text.startswith('/') and
+    user_states.get(m.from_user.id, {}).get('state') == 'catalog_input')
+@admin_only
+def admin_catalog_text(message):
+    with _catalog_lock:
+        uid = message.from_user.id
+        state = user_states.get(uid, {})
+        if state.get('state') != 'catalog_input':
+            return
+        lines = [line.strip() for line in message.text.splitlines() if line.strip()]
+        op, key = state['operation'], state['key']
+        name = lines[0] if lines and op in ('new', 'name') else ''
+        subs = lines[1:] if op == 'new' else ([] if lines == ['-'] else lines) if op == 'subs' else []
+        if (not lines or (op in ('new', 'name') and not 1 <= len(name) <= 100) or
+                (op == 'new' and not subs) or (op == 'name' and len(lines) != 1) or
+                len(subs) > 40 or any(len(x) > 60 for x in subs) or
+                len({x.casefold() for x in subs}) != len(subs)):
+            bot.send_message(message.chat.id, 'Проверьте ввод: название до 100 символов, до 40 неповторяющихся подкатегорий по 60 символов. Для новой категории нужна хотя бы одна подкатегория.')
+            return
+        payload = {}
+        if op in ('new', 'name'):
+            payload['name'] = name
+        if op in ('new', 'subs'):
+            payload['subcategories'] = subs
+        if op == 'new':
+            key = 'c' + uuid.uuid4().hex[:19]
+        title = name or CATEGORIES[key]['name']
+        preview = f'{title}\nПодкатегории: ' + (', '.join(payload.get('subcategories', CATEGORIES.get(key, {}).get('sub', []))) or 'нет')
+        if op == 'new':
+            preview += '\nКатегория будет сохранена как черновик.'
+        catalog_confirm(message.chat.id, uid, op, key, payload, preview)
+
 
 @bot.callback_query_handler(func=lambda c: c.data == 'admin_stats')
 @admin_only

@@ -16,6 +16,51 @@ class DatabaseSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_category_catalog_seed_is_repeatable_and_preserves_edits(self):
+        defaults = {'repair': {'name': 'Ремонт', 'sub': ['Сантехника']},
+                    'it': {'name': 'IT', 'sub': ['Сайты']}}
+        first = database.seed_and_load_categories(defaults)
+        self.assertEqual(first['repair']['sub'], ['Сантехника'])
+        with sqlite3.connect(database.DB_NAME) as conn:
+            conn.execute("UPDATE category_catalog SET name=?, enabled=0 WHERE category_key='repair'", ('Новое имя',))
+        second = database.seed_and_load_categories(defaults)
+        self.assertEqual(second['repair']['name'], 'Новое имя')
+        self.assertFalse(second['repair']['enabled'])
+        self.assertEqual(list(second), ['repair', 'it'])
+
+    def test_category_seed_does_not_delete_existing_data(self):
+        self.db.save_user(42, 'admin', 'master', ['repair'])
+        self.db.save_category_topic('repair', -100123, 123)
+        rid = self.db.save_request(42, 'admin', 'test', 'repair', 'Сантехника')
+        database.seed_and_load_categories({'repair': {'name': 'Ремонт', 'sub': ['Сантехника']}})
+        self.assertEqual(self.db.get_user(42)['categories'], ['repair'])
+        self.assertEqual(self.db.get_category_topic('repair', -100123), 123)
+        self.assertIsNotNone(self.db.get_request(rid))
+
+    def test_catalog_update_validation_and_atomicity(self):
+        database.seed_and_load_categories({'it': {'name': 'IT', 'sub': ['Сайты']}})
+        database.update_catalog_category('it', name=' Информатика ', subcategories=['Боты', 'Сети'], enabled=False)
+        result = database.seed_and_load_categories({})['it']
+        self.assertEqual((result['name'], result['sub'], result['enabled']),
+                         ('Информатика', ['Боты', 'Сети'], False))
+        with self.assertRaises(ValueError):
+            database.update_catalog_category('it', name='Ошибочное', subcategories=['Боты', 'БОТЫ'])
+        self.assertEqual(database.seed_and_load_categories({})['it']['name'], 'Информатика')
+        with self.assertRaises(ValueError):
+            database.update_catalog_category('missing', name='Нет')
+
+    def test_create_catalog_draft_and_reject_duplicates(self):
+        database.create_catalog_category('garden1', ' Сад ', ['Посадка', 'Полив'])
+        row = database.seed_and_load_categories({})['garden1']
+        self.assertEqual((row['name'], row['sub'], row['enabled']), ('Сад', ['Посадка', 'Полив'], False))
+        with self.assertRaises(sqlite3.IntegrityError):
+            database.create_catalog_category('garden1', 'Другой', [])
+        with self.assertRaises(ValueError):
+            database.create_catalog_category('bad_key', 'Имя', [])
+        with self.assertRaises(ValueError):
+            database.create_catalog_category('other1', 'Имя', ['Сад', 'сад'])
+        self.assertNotIn('other1', database.seed_and_load_categories({}))
+
     def test_refusal_is_atomic_and_reason_persists(self):
         db = self
         rid = db.db.save_request(55, 'client', 'test', 'repair', 'test')

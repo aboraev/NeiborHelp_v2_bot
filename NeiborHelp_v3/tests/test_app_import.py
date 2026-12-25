@@ -222,5 +222,101 @@ class BotImportSmokeTest(unittest.TestCase):
 
 
 
+    def test_catalog_admin_and_user_menus(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = dict(os.environ, HOME=temp, NEIGHBORS_BOT_DB=str(Path(temp) / 'test.db'),
+                       BOT_TOKEN='123456:IMPORT_ONLY_TEST_TOKEN', MASTERS_GROUP_ID='-1001234567890',
+                       ADMIN_ID='123456789', PYTHONPATH=str(REPO))
+            code = """
+from types import SimpleNamespace as N
+import bot as app
+admin = app.ADMIN_ID
+assert app.BECOME_MASTER_BUTTON == '🙋 Готов помочь'
+assert app.get_master_settings_menu(None).keyboard[0][0].text == app.BECOME_MASTER_BUTTON
+assert app.topic_unchanged(N(description='Bad Request: TOPIC_NOT_MODIFIED'))
+assert not app.topic_unchanged(N(description='Bad Request: TOPIC_CLOSED'))
+sent, edited, answers = [], [], []
+app.bot.send_message = lambda chat, text, **kw: sent.append((text, kw.get('reply_markup')))
+app.bot.answer_callback_query = lambda *a, **kw: answers.append(a)
+app.safe_edit = lambda call, text, markup=None: edited.append((text, markup))
+def event(uid, data='', text='', private=True):
+    chat = N(id=uid, type='private' if private else 'supergroup')
+    return N(id='call', data=data, text=text, chat=chat, message=N(chat=chat), from_user=N(id=uid))
+def click(data, uid=admin, **kw):
+    app.admin_catalog(event(uid, data, **kw))
+def confirm():
+    return next(b.callback_data for row in sent[-1][1].keyboard for b in row if b.text == 'Подтвердить')
+def buttons(markup):
+    return [b.callback_data for row in markup.keyboard for b in row]
+click('catalog:new:-', 55)
+click('catalog:new:-', private=False)
+assert not app.user_states
+click('catalog:new:-')
+app.admin_catalog_text(event(admin, text='Сад\\n' + 'я' * 60))
+token = confirm()
+click(token, 55)
+assert len(app.CATEGORIES) == 9
+click(token)
+click(token)
+key = next(k for k in app.CATEGORIES if k.startswith('c') and len(k) == 20)
+assert app.CATEGORIES[key]['sub'] == ['я' * 60] and len(app.CATEGORIES) == 10
+assert not app.CATEGORIES[key]['enabled']
+app.need_help(event(55))
+assert 'cat_' + key not in buttons(edited[-1][1])
+app.pick_cat(event(55, 'cat_' + key))
+assert app.user_states[55]['state'] == 'waiting_for_category'
+created, group_posts = [], []
+def create(*args):
+    created.append(args)
+    if len(created) == 1:
+        raise RuntimeError('Telegram unavailable')
+    return N(message_thread_id=301)
+def send(chat, text, **kw):
+    if chat == app.MASTERS_GROUP_ID:
+        assert 'message_thread_id' not in kw
+        group_posts.append(text)
+        if len(group_posts) == 1:
+            raise RuntimeError('Cannot write in General')
+    else:
+        sent.append((text, kw.get('reply_markup')))
+app.bot.create_forum_topic = create
+app.bot.send_message = send
+click('catalog:open:' + key)
+opening = confirm()
+click(opening)
+assert not app.CATEGORIES[key]['enabled'] and not group_posts
+click(opening)
+assert app.CATEGORIES[key]['enabled'] and not app.CATEGORIES[key]['draft']
+assert len(created) == 2 and len(app.catalog_announcements(key)) == 1
+click('catalog:retry:' + key)
+assert not app.catalog_announcements(key) and len(created) == 2
+assert group_posts[0] == group_posts[1]
+assert 'я' * 60 in group_posts[1]
+assert all(label in group_posts[1] for label in (app.MAIN_MENU_BUTTON, app.HELP_BUTTON,
+           app.EDIT_CATS_BUTTON, app.FINISH_CATS_BUTTON, app.BECOME_MASTER_BUTTON))
+click('catalog:retry:' + key)
+assert len(group_posts) == 2
+click('catalog:subs:' + key)
+app.admin_catalog_text(event(admin, text='я' * 60 + chr(10) + 'Полив'))
+click(confirm())
+assert 'Полив' in group_posts[-1] and 'ничего менять не нужно' in group_posts[-1]
+assert app.FINISH_CATS_BUTTON not in group_posts[-1]
+app.need_help(event(55))
+assert 'cat_' + key in buttons(edited[-1][1])
+app.pick_cat(event(55, 'cat_' + key))
+sub = next(b for b in buttons(edited[-1][1]) if b.startswith('sub_'))
+assert len(sub.encode()) <= 64
+app.pick_sub(event(55, sub))
+assert app.user_states[55]['subcategory'] == 'я' * 60
+click('catalog:disable:' + key)
+click(confirm())
+assert not app.CATEGORIES[key]['enabled']
+assert app.db.get_category_topic(key, app.MASTERS_GROUP_ID) == 301
+"""
+            result = subprocess.run([sys.executable, '-c', code], cwd=REPO, env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

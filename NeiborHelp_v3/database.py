@@ -55,6 +55,15 @@ def init_db():
         c.execute("""CREATE TABLE IF NOT EXISTS category_topics (
             category TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS category_catalog (
+            category_key TEXT PRIMARY KEY, name TEXT NOT NULL,
+            subcategories TEXT NOT NULL, sort_order INTEGER NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1
+        )""")
+        _ensure_columns(c, 'category_catalog', {'draft': 'INTEGER NOT NULL DEFAULT 0'})
+        c.execute("""CREATE TABLE IF NOT EXISTS category_announcements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, category_key TEXT NOT NULL, body TEXT NOT NULL
+        )""")
         # Some deployed databases predate these fields. Keep all existing data and
         # add each missing column to the table where the application reads it.
         _ensure_columns(c, "users", {
@@ -79,6 +88,119 @@ def init_db():
         raise
     finally:
         conn.close()
+
+def seed_and_load_categories(defaults):
+    """Insert missing built-in categories without overwriting administrator edits."""
+    conn = get_conn()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        for order, (key, value) in enumerate(defaults.items()):
+            conn.execute(
+                'INSERT OR IGNORE INTO category_catalog '
+                '(category_key, name, subcategories, sort_order) VALUES (?, ?, ?, ?)',
+                (key, value['name'], json.dumps(value['sub'], ensure_ascii=False), order))
+        rows = conn.execute('SELECT category_key, name, subcategories, enabled, draft '
+                            'FROM category_catalog ORDER BY sort_order, category_key').fetchall()
+        result = {}
+        for row in rows:
+            subs = json.loads(row['subcategories'])
+            if not isinstance(subs, list) or any(not isinstance(x, str) for x in subs):
+                raise ValueError('Некорректный список подкатегорий: ' + row['category_key'])
+            result[row['category_key']] = {'name': row['name'], 'sub': subs,
+                                           'enabled': bool(row['enabled']), 'draft': bool(row['draft'])}
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def create_catalog_category(key, name, subcategories):
+    """Create a disabled draft; publication and activation are separate steps."""
+    import re
+    if not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9]{0,19}', key):
+        raise ValueError('Ключ: латинская буква, затем до 19 строчных букв или цифр')
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+        raise ValueError('Название категории должно содержать от 1 до 100 символов')
+    if (not isinstance(subcategories, list) or len(subcategories) > 40 or
+        any(not isinstance(x, str) or not 1 <= len(x.strip()) <= 60 for x in subcategories)):
+        raise ValueError('Некорректный список подкатегорий')
+    cleaned = [x.strip() for x in subcategories]
+    if len({x.casefold() for x in cleaned}) != len(cleaned):
+        raise ValueError('Названия подкатегорий повторяются')
+    conn = get_conn()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        next_order = conn.execute('SELECT COALESCE(MAX(sort_order), -1) + 1 FROM category_catalog').fetchone()[0]
+        conn.execute('INSERT INTO category_catalog (category_key, name, subcategories, sort_order, enabled, draft) VALUES (?, ?, ?, ?, 0, 1)',
+                     (key, name.strip(), json.dumps(cleaned, ensure_ascii=False), next_order))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def update_catalog_category(key, *, name=None, subcategories=None, enabled=None, opened=False, announcement=None):
+    """Update an existing category atomically while keeping its stable key."""
+    changes, values = [], []
+    if name is not None:
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+            raise ValueError('Название категории должно содержать от 1 до 100 символов')
+        changes.append('name=?'); values.append(name.strip())
+    if subcategories is not None:
+        if (not isinstance(subcategories, list) or len(subcategories) > 40 or
+                any(not isinstance(x, str) or not 1 <= len(x.strip()) <= 60 for x in subcategories)):
+            raise ValueError('Некорректный список подкатегорий')
+        cleaned = [x.strip() for x in subcategories]
+        if len({x.casefold() for x in cleaned}) != len(cleaned):
+            raise ValueError('Названия подкатегорий повторяются')
+        changes.append('subcategories=?'); values.append(json.dumps(cleaned, ensure_ascii=False))
+    if enabled is not None:
+        if not isinstance(enabled, bool):
+            raise ValueError('Ожидается логический признак активности')
+        changes.append('enabled=?'); values.append(int(enabled))
+    if opened:
+        changes.append('draft=0')
+    if not changes:
+        raise ValueError('Нет изменений')
+    conn = get_conn()
+    try:
+        result = conn.execute('UPDATE category_catalog SET ' + ', '.join(changes) +
+                              ' WHERE category_key=?', (*values, key))
+        if result.rowcount != 1:
+            raise ValueError('Категория не найдена')
+        if announcement:
+            conn.execute('INSERT INTO category_announcements (category_key, body) VALUES (?, ?)',
+                         (key, announcement))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def catalog_announcements(key):
+    conn = get_conn()
+    try:
+        return conn.execute('SELECT id, body FROM category_announcements WHERE category_key=? ORDER BY id',
+                            (key,)).fetchall()
+    finally:
+        conn.close()
+
+
+def mark_catalog_announcement_sent(message_key):
+    conn = get_conn()
+    try:
+        conn.execute('DELETE FROM category_announcements WHERE id=?', (message_key,))
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def _get_user(uid):
     conn = get_conn()
