@@ -52,6 +52,9 @@ def init_db():
             group_message_id INTEGER,
             edit_history TEXT DEFAULT '[]'
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS category_topics (
+            category TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL
+        )""")
         # Some deployed databases predate these fields. Keep all existing data and
         # add each missing column to the table where the application reads it.
         _ensure_columns(c, "users", {
@@ -65,7 +68,8 @@ def init_db():
             "subcategory": "TEXT", "status": "TEXT DEFAULT 'new'",
             "master_id": "INTEGER", "master_username": "TEXT", "timing": "TEXT",
             "contact": "TEXT", "created_at": "TIMESTAMP",
-            "group_message_id": "INTEGER", "edit_history": "TEXT DEFAULT '[]'",
+            "group_message_id": "INTEGER",
+            "edit_history": "TEXT DEFAULT '[]'",
             "publication_messages": "TEXT DEFAULT '[]'",
         })
         conn.commit()
@@ -115,6 +119,59 @@ def _save_request(uid, un, text, cat, sub, timing=None, contact=None):
                      VALUES (?, ?, ?, ?, ?, 'new', ?, ?)''', (uid, un, text, cat, sub, timing, contact))
         rid = c.lastrowid; conn.commit(); return rid
     finally: conn.close()
+
+def _get_category_topic(category, chat_id):
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT thread_id FROM category_topics WHERE category=? AND chat_id=?",
+            (category, chat_id),
+        ).fetchone()
+        return int(row[0]) if row else None
+    finally:
+        conn.close()
+
+def _save_category_topic(category, chat_id, thread_id):
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO category_topics(category,chat_id,thread_id) VALUES(?,?,?)",
+            (category, chat_id, thread_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+def _delete_all_requests():
+    """Delete request records only; preserve users, subscriptions and ID sequence."""
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM requests")
+        conn.commit()
+    finally:
+        conn.close()
+
+def _get_active_requests_for_admin():
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM requests WHERE status IN ('new','accepted','in_progress') ORDER BY id"
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+def _archive_active_requests():
+    """Archive open/accepted requests without deleting their history."""
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            "UPDATE requests SET status='archived' WHERE status IN ('new','accepted','in_progress')"
+        )
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
 
 def _get_request(rid):
     conn = get_conn()
@@ -343,7 +400,7 @@ def _accept_request_for_master(request_id, master_id, master_username):
             "SELECT role, categories, COALESCE(is_banned, 0) AS is_banned FROM users WHERE user_id=?",
             (master_id,),
         ).fetchone()
-        if not request or request["status"] != "new" or not master or request["user_id"] == master_id:
+        if not request or request["status"] != "new" or not master:
             conn.rollback()
             return False
         try:
@@ -386,6 +443,11 @@ class Database:
     def verify_user(self, uid): _verify_user(uid)
     def save_request(self, uid, un, text, cat, sub, timing=None, contact=None): return _save_request(uid, un, text, cat, sub, timing, contact)
     def get_request(self, rid): return _get_request(rid)
+    def get_category_topic(self, category, chat_id): return _get_category_topic(category, chat_id)
+    def save_category_topic(self, category, chat_id, thread_id): return _save_category_topic(category, chat_id, thread_id)
+    def delete_all_requests(self): return _delete_all_requests()
+    def get_active_requests_for_admin(self): return _get_active_requests_for_admin()
+    def archive_active_requests(self): return _archive_active_requests()
     def get_requests_by_user(self, uid): return _get_reqs_by_user(uid)
     def get_requests_by_master(self, mid): return _get_reqs_by_master(mid)
     def update_request_status(self, rid, st, mid=None, mun=None): _update_status(rid, st, mid, mun)

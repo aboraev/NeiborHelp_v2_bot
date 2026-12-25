@@ -120,6 +120,22 @@ def supervise(
     return 0
 
 
+def _weekly_backup_worker(project: Path) -> None:
+    """Create a checked private backup every seven days while supervisor is alive."""
+    # Give the child bot time to create/migrate SQLite before its first snapshot.
+    if STOP.wait(30):
+        return
+    while not STOP.is_set():
+        try:
+            from backup import create_weekly_backup_if_due
+            path = create_weekly_backup_if_due(project_root=project)
+            if path:
+                print(f"Еженедельная резервная копия создана: {path}", flush=True)
+        except Exception as exc:
+            print(f"Не удалось создать еженедельную копию: {exc}", file=sys.stderr, flush=True)
+        STOP.wait(6 * 60 * 60)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--retry-delay", type=float, default=2.0, help="задержка перед первым перезапуском")
@@ -141,6 +157,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not bot_file.is_file():
         print(f"Не найден основной файл бота: {bot_file}", file=sys.stderr)
         return 2
+
+    backup_thread = threading.Thread(
+        target=_weekly_backup_worker, args=(project,),
+        name="weekly-backup", daemon=True,
+    )
+    backup_thread.start()
 
     return supervise(
         [sys.executable, str(bot_file)],
