@@ -105,7 +105,7 @@ def ensure_category_topics():
 
 
 def topic_unchanged(exc):
-    return 'not modified' in str(getattr(exc, 'description', '')).lower()
+    return 'not modified' in str(getattr(exc, 'description', '')).lower().replace('_', ' ')
 
 
 def log_topic_error(key, exc):
