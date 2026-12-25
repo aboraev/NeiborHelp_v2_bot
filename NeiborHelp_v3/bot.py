@@ -110,7 +110,11 @@ def topic_unchanged(exc):
 
 def log_topic_error(key, exc):
     if not topic_unchanged(exc):
-        print(f'Не удалось настроить тему {key}: {type(exc).__name__}. Проверьте ID и право «Управление темами».', flush=True)
+        detail = str(getattr(exc, 'description', '') or type(exc).__name__)
+        token = os.getenv('BOT_TOKEN', '')
+        if token:
+            detail = detail.replace(token, '[скрыто]')
+        print(f'Не удалось настроить тему {key}: {detail[:200]}. Проверьте ID и право «Управление темами».', flush=True)
 
 
 def deliver_request_to_category(request_id, request, notice=None):

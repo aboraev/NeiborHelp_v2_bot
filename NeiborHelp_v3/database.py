@@ -214,8 +214,13 @@ def _update_status(rid, status, mid=None, mun=None):
     conn = get_conn()
     try:
         c = conn.cursor()
-        if mun is not None: c.execute('UPDATE requests SET status=?, master_id=?, master_username=? WHERE id=?', (status, mid, mun, rid))
-        else: c.execute('UPDATE requests SET status=?, master_id=? WHERE id=?', (status, mid, rid))
+        if mid is not None and mun is not None:
+            c.execute('UPDATE requests SET status=?, master_id=?, master_username=? WHERE id=?', (status, mid, mun, rid))
+        elif mid is not None:
+            c.execute('UPDATE requests SET status=?, master_id=? WHERE id=?', (status, mid, rid))
+        else:
+            # Status changes must not erase which master is performing the request.
+            c.execute('UPDATE requests SET status=? WHERE id=?', (status, rid))
         conn.commit()
     finally: conn.close()
 

@@ -28,6 +28,17 @@ class DatabaseSmokeTests(unittest.TestCase):
         self.assertEqual(row['last_refusal_reason'], 'Нет времени')
         self.assertFalse(db.db.reopen_after_master_refusal(rid, 88, 'again'))
 
+    def test_status_changes_keep_master(self):
+        rid = self.db.save_request(55, 'client', 'test', 'repair', 'test')
+        self.db.update_request_status(rid, 'accepted', 88, 'master')
+        self.db.update_request_status(rid, 'in_progress')
+        row = self.db.get_request(rid)
+        self.assertEqual((row['status'], row['master_id'], row['master_username']),
+                         ('in_progress', 88, 'master'))
+        self.db.update_request_status(rid, 'done')
+        row = self.db.get_request(rid)
+        self.assertEqual((row['status'], row['master_id']), ('done', 88))
+
     def test_user_request_admin_and_rating_operations(self):
         self.db.save_user(101, "neighbor", "master", ["repair"])
         self.db.save_user(202, "resident", "customer", [])
